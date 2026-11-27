@@ -698,16 +698,6 @@ pub fn lower_function<'b>(
                     match typ {
                         ExtTruncType::ZeroExtend => {
                             load(instructions, *source, Register::Rax, *from_size);
-                            match (from_size, to_size) {
-                                // movzx ax, al
-                                (Size::S8, Size::S16) => instructions.extend_from_slice(&[0x66, 0x0F, 0xB6, 0xC0]),
-                                (Size::S8, Size::S32) => instructions.extend_from_slice(&[0x0F, 0xB6, 0xC0]),
-                                (Size::S8, Size::S64) => instructions.extend_from_slice(&[0x48, 0x0F, 0xB6, 0xC0]),
-                                (Size::S16, Size::S32) => instructions.extend_from_slice(&[0x0F, 0xB7, 0xC0]),
-                                (Size::S16, Size::S64) => instructions.extend_from_slice(&[0x48, 0x0F, 0xB7, 0xC0]),
-                                (Size::S32, Size::S64) => instructions.extend_from_slice(&[0x89, 0xC0]),
-                                _ => panic!(),
-                            }
                             store(instructions, *destination, Register::Rax, *to_size);
                         },
                         ExtTruncType::SignExtend => {

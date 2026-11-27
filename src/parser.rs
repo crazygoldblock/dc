@@ -1,4 +1,4 @@
-use crate::{arena::Arena, lexer::{TokenError, Lexer}};
+use crate::{arena::{Arena, VecArena}, lexer::{Lexer, TokenError}};
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Expression<'b> {
@@ -144,14 +144,16 @@ pub struct Constant<'b> {
 #[derive(PartialEq, Clone, Debug)]
 pub struct Struct<'b> {
     pub public: bool,
+    pub path: &'b [u8],
     pub name: &'b [u8],
     pub fields: &'b [(Type<'b>, &'b [u8])],
 }
 #[derive(PartialEq, Clone, Debug)]
 pub struct Union<'b> {
-    public: bool,
-    name: &'b [u8],
-    fields: &'b [(Type<'b>, &'b [u8])],
+    pub public: bool,
+    pub path: &'b [u8],
+    pub name: &'b [u8],
+    pub fields: &'b [(Type<'b>, &'b [u8])],
 }
 #[derive(Debug)]
 #[allow(unused)]
@@ -235,10 +237,10 @@ pub fn parse_file<'b>(tokens: &mut Lexer, arena: &'b Arena, path: &str) -> Resul
         return Ok(Fragment::Constant(parse_constant(tokens, arena, public)?));
     }
     if tokens.peek()? == "struct" {
-        return Ok(Fragment::Struct(parse_struct(tokens, arena, public)?));
+        return Ok(Fragment::Struct(parse_struct(tokens, arena, public, path.as_bytes())?));
     }
     if tokens.peek()? == "union" {
-        return Ok(Fragment::Union(parse_union(tokens, arena, public)?));
+        return Ok(Fragment::Union(parse_union(tokens, arena, public, path.as_bytes())?));
     }
     if tokens.peek()? == "static" {
         return Ok(Fragment::GlobalVariable(parse_global_var(tokens, arena, public)?));
@@ -342,19 +344,19 @@ fn parse_binary_expression<'b>(tokens: &mut Lexer, arena: &'b Arena, min_precede
         if precedence < min_precedence {
             break;
         }
-        let operator = tokens.next()?;
-
-        if operator == "as" {
+        if tokens.peek()? == "as" {
+            tokens.next()?;
             left = Expression::Cast { 
                 expr: arena.alloc(left), 
                 typ: arena.alloc(parse_type(tokens, arena)?),
             };
         }
         else {
+            let operator = parse_operator(tokens, arena)?;
             let e = parse_binary_expression(tokens, arena, precedence + 1, bracket_depth)?;
 
             left = Expression::BinaryOperator {
-                operator: token_to_binary_operator(operator.as_bytes()).ok_or(ParseError::ExpectedOperator { found: arena.alloc_str(tokens.last()), line: arena.alloc_str(tokens.get_current_line()) })?,
+                operator: token_to_binary_operator(operator).ok_or(ParseError::ExpectedOperator { found: arena.alloc_str(tokens.last()), line: arena.alloc_str(tokens.get_current_line()) })?,
                 left: arena.alloc(left),
                 right: arena.alloc(e),
             };
@@ -748,38 +750,42 @@ fn parse_statement<'b>(tokens: &mut Lexer, arena: &'b Arena) -> Result<Statement
     let d = parse_declaration(tokens, arena)?;
     return Ok(Statement::Declaration { typ: d.1, name: d.0, value: d.2 });
 }
-fn parse_struct<'b>(tokens: &mut Lexer, arena: &'b Arena, public: bool) -> Result<Struct<'b>, ParseError<'b>> {
+fn parse_struct<'b>(tokens: &mut Lexer, arena: &'b Arena, public: bool, path: &[u8]) -> Result<Struct<'b>, ParseError<'b>> {
     expect_keyword(tokens, arena, "struct")?;
 
     let name = next_identifier(tokens, arena)?;
 
     let fields = parse_composite_type(tokens, arena)?;
 
-    return Ok(Struct { public, name: name, fields });
+    return Ok(Struct { public, name: name, fields, path: arena.alloc_slice(path) });
 }
-fn parse_union<'b>(tokens: &mut Lexer, arena: &'b Arena, public: bool) -> Result<Union<'b>, ParseError<'b>> {
+fn parse_union<'b>(tokens: &mut Lexer, arena: &'b Arena, public: bool, path: &[u8]) -> Result<Union<'b>, ParseError<'b>> {
     expect_keyword(tokens, arena, "union")?;
 
     let name = next_identifier(tokens, arena)?;
 
     let fields = parse_composite_type(tokens, arena)?;
 
-    return Ok(Union { public, name: name, fields });
+    return Ok(Union { public, name: name, fields, path: arena.alloc_slice(path) });
 }
 fn parse_composite_type<'b>(tokens: &mut Lexer, arena: &'b Arena) -> Result<&'b [(Type<'b>, &'b [u8])], ParseError<'b>> {
     expect_symbol(tokens, arena, "{")?;
 
-    let mut fields = arena.vec_capacity(16);
+    let mut fields: VecArena<'_, (Type<'_>, &[u8])> = arena.vec_capacity(16);
 
     while tokens.peek()? != "}" {
+        let t = parse_type(tokens, arena)?;
+        let name = next_identifier(tokens, arena)?;
+
+        if fields.array().iter().find(|x| x.1 == name).is_some() {
+            panic!();
+        }
+        
+        fields.push((t, name));
+
         if tokens.peek()? == "," {
             tokens.next().unwrap();
         }
-
-        let t = parse_type(tokens, arena)?;
-        let name = next_identifier(tokens, arena)?;
-        
-        fields.push((t, name));
     }
     expect_symbol(tokens, arena, "}")?;
 
@@ -810,11 +816,11 @@ fn parse_assignment<'b>(tokens: &mut Lexer, arena: &'b Arena) -> Result<Statemen
     let first = parse_expression(tokens, arena)?;
 
     let (destination, value) = if tokens.peek()? != ";" {
-        let op = tokens.next()?;
+        let op = parse_operator(tokens, arena)?;
         let mut expr = parse_expression(tokens, arena)?;
 
-        if op != "=" {
-            let operator = token_to_binary_operator(&op.as_bytes().split_last().expect("Lexer doesnt return empty tokens").1)
+        if op != b"=" {
+            let operator = token_to_binary_operator(&op.split_last().expect("Lexer doesnt return empty tokens").1)
                 .ok_or(ParseError::ExpectedOperator { found: arena.alloc_str(tokens.last()), line: arena.alloc_str(tokens.get_current_line()) })?;
             expr = Expression::BinaryOperator { operator, left: arena.alloc(first.clone()), right: arena.alloc(expr) };
         }
@@ -852,4 +858,42 @@ fn next_identifier<'b>(tokens: &mut Lexer, arena: &'b Arena) -> Result<&'b [u8],
     else {
         Ok(arena.alloc_slice(token.as_bytes()))
     }
+}
+fn parse_operator<'b>(tokens: &mut Lexer, arena: &'b Arena) -> Result<&'b [u8], ParseError<'b>> {
+    if b"*/:=;->(){},#[]+-.!<>".contains(&tokens.peek()?.as_bytes()[0]) {
+        let first = tokens.next()?;
+        if tokens.peek().is_err() {
+            return Ok(arena.alloc_slice(first.as_bytes()));
+        }
+        let cp1 = tokens.checkpoint();
+
+        let second = tokens.next()?;
+        if (first == "&" && second == "&") || (first == "|" && second == "|") ||
+            (first == "<" && (second == "<" || second == "=")) ||
+            (first == ">" && (second == ">" || second == "=")) || 
+            (second == "=" && b"=!|^&+-*/%".contains(&first.as_bytes()[0])) {
+            let operator = arena.alloc_slice(&[0u8, 0u8]);
+            operator[0] = first.as_bytes()[0];
+            operator[1] = second.as_bytes()[0];
+            return Ok(operator);
+        }
+
+        if tokens.peek().is_err() {
+            panic!();
+        }
+
+        let third = tokens.next()?;
+
+        if (first == "<" && second == "<" && third == "=") ||
+            (first == ">" && second == ">" && third == "=") {
+            let operator = arena.alloc_slice(&[0u8, 0u8, 0u8]);
+            operator[0] = first.as_bytes()[0];
+            operator[1] = second.as_bytes()[0];
+            operator[2] = third.as_bytes()[0];
+            return Ok(operator);
+        }
+        tokens.restore(cp1);
+        return Ok(arena.alloc_slice(first.as_bytes()));
+    }
+    panic!();
 }

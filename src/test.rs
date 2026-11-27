@@ -30,7 +30,7 @@ fn check_ast_and_ir() {
                         ast += &format!("{:?}", fr);
 
                         if let Fragment::ASTfunction(func) = fr {
-                            let cf = lower_function(&arena, &func, &[], &[]).unwrap();
+                            let cf = lower_function(&arena, &func, &[], &[], &[]).unwrap();
                             ir += &format!("{:?}", cf);
                             assembly_lowerer::lower_function(&cf, &mut instructions, &arena, &arena, &mut function_calls);
                         }

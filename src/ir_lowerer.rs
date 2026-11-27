@@ -1,7 +1,7 @@
 use std::fmt::{self, Debug, Formatter};
 
 use crate::arena::{Arena, VecArena};
-use crate::parser::{ASTbinaryOperator, ASTfunction, ASTunaryOperator, Expression, Statement, Struct, Type};
+use crate::parser::{ASTbinaryOperator, ASTfunction, ASTunaryOperator, Expression, Statement, Struct, Type, Union};
 
 #[derive(Debug)]
 pub struct IRfunction<'b> {
@@ -280,6 +280,7 @@ pub fn lower_function<'b>(
     function: &ASTfunction,
     functions: &[ASTfunction],
     structs: &[Struct],
+    unions: &[Union],
 ) -> Result<IRfunction<'b>, IRerror<'b>> {
     let mut blocks = arena.vec_capacity(8);
     blocks.push(Block { instructions: arena.vec_capacity(16) });
@@ -290,7 +291,8 @@ pub fn lower_function<'b>(
     let parameters = arena.alloc_array(RegisterType::Bool, function.parameters.len());
 
     for (i, p) in function.parameters.iter().enumerate() {
-        let reg_type = type_to_register(&p.0, arena)?;
+        let reg_type = type_to_register(&p.0, arena, structs, unions)?;
+        if !reg_type.is_primitive() { panic!(); }
         parameters[i] = reg_type;
         stack_size += 8;
         variables.push((p.1, stack_size, reg_type));
@@ -298,12 +300,14 @@ pub fn lower_function<'b>(
     stack_size += 8;
 
     let return_type = if let Some(ref ret_t) = function.return_type {
-        Some(type_to_register(ret_t, arena)?)
+        let reg_type = type_to_register(ret_t, arena, structs, unions)?;
+        if !reg_type.is_primitive() { panic!(); }
+        Some(reg_type)
     }
     else { None };
 
     for s in function.body {
-        lower_statement(s, arena, &mut stack_size, &mut blocks, &mut variables, return_type, None, functions, &mut breaks, structs)?;
+        lower_statement(s, arena, &mut stack_size, &mut blocks, &mut variables, return_type, None, functions, &mut breaks, structs, unions)?;
     }
 
     if !matches!(function.body.last().expect("body is not empty"), Statement::Return{value:_}) {
@@ -311,7 +315,7 @@ pub fn lower_function<'b>(
             return Err(IRerror::MissignReturn { function_name: arena.alloc_slice(function.name) });
         }
         else {
-            lower_statement(&Statement::Return { value: None }, arena, &mut stack_size, &mut blocks, &mut variables, return_type, None, functions, &mut breaks, structs)?;
+            lower_statement(&Statement::Return { value: None }, arena, &mut stack_size, &mut blocks, &mut variables, return_type, None, functions, &mut breaks, structs, unions)?;
         }
     }
 
@@ -333,11 +337,12 @@ fn lower_expression<'a, 'b, 'c>(
     variables: &mut Vec<(&'a [u8], u32, RegisterType<'c>)>,
     functions: &[ASTfunction],
     structs: &[Struct],
+    unions: &[Union],
 ) -> Result<Option<(u32, RegisterType<'c>)>, IRerror<'c>> {
 
     match expression {
         Expression::Integer{ typ, value } => {
-            let typ = type_to_register(&Type::Name(typ.as_bytes()), arena)?;
+            let typ = type_to_register(&Type::Name(typ.as_bytes()), arena, structs, unions)?;
             stack_push(stack_size, typ.size());
             instructions.push(Instruction::Immediate { destination: *stack_size, value: *value, size: typ.size() });
             return Ok(Some((*stack_size, typ)));
@@ -360,9 +365,9 @@ fn lower_expression<'a, 'b, 'c>(
             return Ok(Some((*stack_size, pos.2)));
         },
         Expression::BinaryOperator { operator, left, right } => {
-            let (left_offset, left_type) = lower_expression(left, arena, stack_size, instructions, variables, functions, structs)?.ok_or(IRerror::EmptyType)?;
+            let (left_offset, left_type) = lower_expression(left, arena, stack_size, instructions, variables, functions, structs, unions)?.ok_or(IRerror::EmptyType)?;
 
-            let (mut right_offset, right_type) = lower_expression(right, arena, stack_size, instructions, variables, functions, structs)?.ok_or(IRerror::EmptyType)?;
+            let (mut right_offset, right_type) = lower_expression(right, arena, stack_size, instructions, variables, functions, structs, unions)?.ok_or(IRerror::EmptyType)?;
 
             let op = match operator {
                 ASTbinaryOperator::Add => {
@@ -611,7 +616,7 @@ fn lower_expression<'a, 'b, 'c>(
 
                     instructions.push(Instruction::Load { size: left_type.ptr_element_size(), destination: *stack_size, address: *stack_size });
 
-                    let return_type = if let RegisterType::Ptr(VariableType::Primitive(prim)) = left_type { prim } else { panic!("left type is not a pointer"); };
+                    let return_type = if let RegisterType::Ptr(prim) = left_type { prim } else { panic!("left type is not a pointer"); };
 
                     return Ok(Some((*stack_size, *return_type)));
                 },
@@ -629,7 +634,7 @@ fn lower_expression<'a, 'b, 'c>(
             return Ok(Some((*stack_size, op.1)));
         },
         Expression::UnaryOperator { operator, expr } => {
-            let (offset, typ) = lower_expression(expr, arena, stack_size, instructions, variables, functions, structs)?.ok_or(IRerror::EmptyType)?;
+            let (offset, typ) = lower_expression(expr, arena, stack_size, instructions, variables, functions, structs, unions)?.ok_or(IRerror::EmptyType)?;
 
             match operator {
                 ASTunaryOperator::Sub => {
@@ -640,7 +645,7 @@ fn lower_expression<'a, 'b, 'c>(
                     stack_push(stack_size, size);
                     instructions.push(Instruction::Immediate { destination: *stack_size, value: 0, size });
                     instructions.push(Instruction::BinaryOperation { 
-                        size: size, 
+                        size, 
                         operation: IRbinaryOperator::Sub, 
                         destination: *stack_size, 
                         left: *stack_size, 
@@ -656,7 +661,7 @@ fn lower_expression<'a, 'b, 'c>(
                     stack_push(stack_size, size);
                     instructions.push(Instruction::Immediate { destination: *stack_size, value: 1u64.wrapping_shl(size as u32)-1, size });
                     instructions.push(Instruction::BinaryOperation { 
-                        size: size, 
+                        size, 
                         operation: IRbinaryOperator::Xor, 
                         destination: *stack_size, 
                         left: offset, 
@@ -680,7 +685,7 @@ fn lower_expression<'a, 'b, 'c>(
                     return Ok(Some((*stack_size, typ)));
                 },
                 ASTunaryOperator::Dereference => {
-                    if let RegisterType::Ptr(VariableType::Primitive(prim)) = typ {
+                    if let RegisterType::Ptr(prim) = typ {
                         stack_push(stack_size, prim.size());
                         instructions.push(Instruction::Load { size: typ.ptr_element_size(), destination: *stack_size, address: offset });
                         return Ok(Some((*stack_size, *prim)));
@@ -690,7 +695,7 @@ fn lower_expression<'a, 'b, 'c>(
                     }
                 },
                 ASTunaryOperator::Address => {
-                    let typ = RegisterType::Ptr(VariableType::Primitive(arena.alloc(typ)));
+                    let typ = RegisterType::Ptr(arena.alloc(typ));
                     stack_push(stack_size, Size::S64);
                     instructions.push(Instruction::AddrOf { source: offset, destination: *stack_size });
                     return Ok(Some((*stack_size, typ)));
@@ -698,9 +703,9 @@ fn lower_expression<'a, 'b, 'c>(
             };
         },
         Expression::Cast { expr, typ } => {
-            let (offset, left_t) = lower_expression(expr, arena, stack_size, instructions, variables, functions, structs)?.ok_or(IRerror::EmptyType)?;
+            let (offset, left_t) = lower_expression(expr, arena, stack_size, instructions, variables, functions, structs, unions)?.ok_or(IRerror::EmptyType)?;
 
-            let cast_type = type_to_register(typ, arena)?;
+            let cast_type = type_to_register(typ, arena, structs, unions)?;
             let cast_size = cast_type.size();
 
             stack_push(stack_size, cast_size);
@@ -780,10 +785,10 @@ fn lower_expression<'a, 'b, 'c>(
             }
 
             for (i, par) in parameters.iter().enumerate() {
-                let (offset, expression_type) = lower_expression(par, arena, stack_size, instructions, variables, functions, structs)?.ok_or(IRerror::EmptyType)?;
+                let (offset, expression_type) = lower_expression(par, arena, stack_size, instructions, variables, functions, structs, unions)?.ok_or(IRerror::EmptyType)?;
                 register_paratemers[i] = offset;
             
-                let this_type = type_to_register(&function.parameters[i].0, arena)?;
+                let this_type = type_to_register(&function.parameters[i].0, arena, structs, unions)?;
                 if this_type != expression_type {
                     return Err(IRerror::ParameterType { expected: this_type, found: expression_type });
                 }  
@@ -797,35 +802,27 @@ fn lower_expression<'a, 'b, 'c>(
                 Size::S64,
             ))));
             return match function.return_type.clone() {
-                Some(ret_type) => Ok(Some((*stack_size, type_to_register(&ret_type, arena)?))),
+                Some(ret_type) => Ok(Some((*stack_size, type_to_register(&ret_type, arena, structs, unions)?))),
                 None => Ok(None),
             };
         },
         Expression::Field { expr, field } => {
             let (value_offset, value_type) = 
-                lower_expression(expr, arena, stack_size, instructions, variables, functions, structs)?
+                lower_expression(expr, arena, stack_size, instructions, variables, functions, structs, unions)?
                 .ok_or(IRerror::EmptyType)?;
 
-            if let RegisterType::Ptr(VariableType::Struct(name)) = value_type {
-                let st = structs.iter().find(|x| x.name == name).unwrap();
+            let RegisterType::Ptr(reg) = value_type else { panic!() };
                 
-                let mut offset = 0u32;
-                for f in st.fields {
-                    let reg_type = type_to_register(&f.0, arena)?;
-                    offset = offset.next_multiple_of(reg_type.size().to_offset());
-                    if f.1 == *field {
-                        stack_push(stack_size, Size::S64);
-                        instructions.push(Instruction::Immediate { destination: *stack_size, value: offset as u64, size: Size::S64 });
-                        instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: *stack_size, left: value_offset, right: *stack_size });
-                        return Ok(Some((*stack_size, reg_type)));
-                    }
-                    offset += reg_type.size().to_offset();
-                }
-            }
-            panic!();
+            let (field_offset, field_reg) = reg.field_offset(arena, structs, unions, field)?;
+            stack_push(stack_size, Size::S64);
+            
+            instructions.push(Instruction::Immediate { destination: *stack_size, value: field_offset as u64, size: Size::S64 });
+            instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: *stack_size, left: value_offset, right: *stack_size });
+            instructions.push(Instruction::Load { size: field_reg.size(), destination: *stack_size, address: *stack_size });
+            return Ok(Some((*stack_size, field_reg)));
         },
         Expression::ArrayInit(expressions) => {
-            let (exp_offset, array_type) = lower_expression(&expressions[0], arena, stack_size, instructions, variables, functions, structs)?.ok_or(IRerror::EmptyType)?;
+            let (exp_offset, array_type) = lower_expression(&expressions[0], arena, stack_size, instructions, variables, functions, structs, unions)?.ok_or(IRerror::EmptyType)?;
             
             stack_push_array(stack_size, array_type.size(), expressions.len() as u32);
             let array_start_offset = *stack_size;
@@ -842,7 +839,7 @@ fn lower_expression<'a, 'b, 'c>(
             instructions.push(Instruction::Store { size: array_type.size(), source: exp_offset, address: array_ptr_offset });
             
             for e in expressions[1..].iter() {
-                let (exp_offset, exp_type) = lower_expression(e, arena, stack_size, instructions, variables, functions, structs)?.ok_or(IRerror::EmptyType)?;
+                let (exp_offset, exp_type) = lower_expression(e, arena, stack_size, instructions, variables, functions, structs, unions)?.ok_or(IRerror::EmptyType)?;
 
                 if exp_type != array_type {
                     return Err(IRerror::ArrayElementType { expected: array_type, found: exp_type });
@@ -853,55 +850,46 @@ fn lower_expression<'a, 'b, 'c>(
             }
             instructions.push(Instruction::AddrOf { source: array_start_offset, destination: array_ptr_offset });
 
-            let ret_type = RegisterType::Ptr(VariableType::Primitive(arena.alloc(array_type)));
+            let ret_type = RegisterType::Ptr(arena.alloc(array_type));
             return Ok(Some((array_ptr_offset, ret_type)));
         },
         Expression::StructInit { name, fields } => {
-            let strct = structs.iter().find(|x| x.name == *name).unwrap();
+            let reg = if let Some(s) = structs.iter().find(|x| x.name == *name) {
+                RegisterType::Struct(arena.alloc_slice(s.name))
+            }
+            else if let Some(u) = unions.iter().find(|x| x.name == *name) {
+                RegisterType::Union(arena.alloc_slice(u.name))
+            }
+            else { panic!(); };
 
-            let (size, align) = struct_size_align(arena, strct).unwrap();
+            if reg.is_union() && fields.len() > 1 {
+                panic!();
+            }
 
+            let size = reg.byte_offset(arena, structs, unions)?;
+            let align = reg.align(arena, structs, unions)?;
+           
             *stack_size = stack_size.next_multiple_of(align as u32);
-            *stack_size += size;
-            let mut struct_stack_start = *stack_size;
+            *stack_size += size as u32;
+            let struct_stack_start = *stack_size;
 
-            for field_definition in strct.fields {
-
-                let (_, field_value) = fields.iter().find(|x| x.0 == field_definition.1).unwrap();
+            for (field_name, field_value) in *fields {
+                let (field_offset, field_reg) = reg.field_offset(arena, structs, unions, field_name)?;
 
                 let (value_offset, value_type) = 
-                    lower_expression(field_value, arena, stack_size, instructions, variables, functions, structs)?
+                    lower_expression(field_value, arena, stack_size, instructions, variables, functions, structs, unions)?
                     .ok_or(IRerror::EmptyType)?;
 
-                let definition_reg = type_to_register(&field_definition.0, arena)?;
-
-                if definition_reg != value_type {
+                if field_reg != value_type {
                     panic!();
                 }
-                struct_stack_start = struct_stack_start.next_multiple_of(definition_reg.size().to_offset());
-                let field_offset = struct_stack_start;
-
                 instructions.push(Instruction::Move { size: value_type.size(), source: value_offset, destination: field_offset });
-                struct_stack_start += definition_reg.size().to_offset();
             }
             stack_push(stack_size, Size::S64);
-            instructions.push(Instruction::AddrOf { source: *stack_size - 8, destination: *stack_size });
-            return Ok(Some((*stack_size, RegisterType::Ptr(VariableType::Struct(arena.alloc_slice(strct.name))))));
+            instructions.push(Instruction::AddrOf { source: struct_stack_start, destination: *stack_size });
+            return Ok(Some((*stack_size, reg)));
         },
     }
-}
-fn struct_size_align<'c>(arena: &'c Arena, s: &Struct) -> Result<(u32, usize), IRerror<'c>> {
-    let mut size = 0u32;
-    let mut align = 0usize;
-
-    for f in s.fields {
-        let reg_type = type_to_register(&f.0, arena)?;
-        let curr_size = reg_type.size().to_offset();
-
-        size = size.next_multiple_of(curr_size);
-        align = align.max(curr_size as usize);
-    }
-    return Ok((size.next_multiple_of(align as u32), align));
 }
 fn lower_statement<'b, 'c>(
     statement: &Statement<'b>,
@@ -914,11 +902,12 @@ fn lower_statement<'b, 'c>(
     functions: &[ASTfunction],
     breaks: &mut Vec<(usize, usize)>,
     structs: &[Struct],
+    unions: &[Union],
 ) -> Result<(), IRerror<'c>> {
     match statement {
         Statement::Assignment { destination, value } => {
             let instructions = &mut blocks.last_mut().expect("blocks have len of atleast 1").instructions;
-            let value = lower_expression(value, arena, stack_size, instructions, variables, functions, structs)?;
+            let value = lower_expression(value, arena, stack_size, instructions, variables, functions, structs, unions)?;
             
             if let Some(d) = destination {
                 let (value_offset, value_type) = value.ok_or(IRerror::EmptyType)?;
@@ -949,35 +938,22 @@ fn lower_statement<'b, 'c>(
                     }
                 }
                 else if let Expression::Field { expr, field } = d {
-                    let var_name = if let Expression::Name(var_name) = expr {
-                        var_name
-                    } 
-                    else { panic!(); };
-                    let var_type = variables.iter().find(|x| x.0 == *var_name).unwrap();
-                        
-                    let name = if let RegisterType::Ptr(VariableType::Struct(name)) = var_type.2 {
-                        name
-                    }
-                    else { panic!(); }; 
-                    let st = structs.iter().find(|x| x.name == name).unwrap();
+                    let Expression::Name(var_name) = expr else { panic!() };
 
-                    let mut offset = 0u32;
-                    for f in st.fields {
-                        let reg_type = type_to_register(&f.0, arena)?;
-                        offset = offset.next_multiple_of(reg_type.size().to_offset());
-                        if f.1 == *field {
-                            if reg_type != value_type {
-                                panic!();
-                            }
-                            stack_push(stack_size, Size::S64);
-                            instructions.push(Instruction::Immediate { destination: *stack_size, value: offset as u64, size: Size::S64 });
-                            instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: *stack_size, left: value_offset, right: *stack_size });
-                            instructions.push(Instruction::Store { size: value_type.size(), source: value_offset, address: *stack_size });
-                            return Ok(());
-                        }
-                        offset += reg_type.size().to_offset();
+                    let (_, var_offset, var_reg) = variables.iter().find(|x| x.0 == *var_name).unwrap();
+                        
+                    let RegisterType::Ptr(reg) = var_reg else { panic!() }; 
+
+                    let (field_offset, field_reg) = reg.field_offset(arena, structs, unions, field)?;
+                    
+                    if field_reg != value_type {
+                        panic!();
                     }
-                    panic!();
+                    stack_push(stack_size, Size::S64);
+                    instructions.push(Instruction::Immediate { destination: *stack_size, value: field_offset as u64, size: Size::S64 });
+                    instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: *stack_size, left: *var_offset, right: *stack_size });
+                    instructions.push(Instruction::Store { size: value_type.size(), source: value_offset, address: *stack_size });
+                    return Ok(());
                 }
                 else { 
                     return Err(IRerror::LeftsideInvalidExpr);
@@ -987,7 +963,7 @@ fn lower_statement<'b, 'c>(
         Statement::Return { value } => {
             let instructions = &mut blocks.last_mut().expect("blocks have len of atleast 1").instructions;
             let value = match value {
-                Some(v) => lower_expression(v, arena, stack_size, instructions, variables, functions, structs)?,
+                Some(v) => lower_expression(v, arena, stack_size, instructions, variables, functions, structs, unions)?,
                 None => None,
             };
             if value.map(|x| x.1) != return_type {
@@ -997,7 +973,7 @@ fn lower_statement<'b, 'c>(
         },
         Statement::If { condition, body, else_body } => {
             let instructions = &mut blocks.last_mut().expect("blocks have len of atleast 1").instructions;
-            let (c_offset, c_type) = lower_expression(condition, arena, stack_size, instructions, variables, functions, structs)?.ok_or(IRerror::EmptyType)?;
+            let (c_offset, c_type) = lower_expression(condition, arena, stack_size, instructions, variables, functions, structs, unions)?.ok_or(IRerror::EmptyType)?;
 
             if c_type != RegisterType::Bool {
                 return Err(IRerror::ConditionType { found: c_type });
@@ -1021,7 +997,7 @@ fn lower_statement<'b, 'c>(
             let var_len = variables.len();
 
             for s in *body {
-                lower_statement(s, arena, stack_size, blocks, variables, return_type, last_loop_start, functions, breaks, structs)?;
+                lower_statement(s, arena, stack_size, blocks, variables, return_type, last_loop_start, functions, breaks, structs, unions)?;
             }
 
             variables.truncate(var_len);
@@ -1041,7 +1017,7 @@ fn lower_statement<'b, 'c>(
                 let var_len = variables.len();
 
                 for s in *e {
-                    lower_statement(s, arena, stack_size, blocks, variables, return_type, last_loop_start, functions, breaks, structs)?;
+                    lower_statement(s, arena, stack_size, blocks, variables, return_type, last_loop_start, functions, breaks, structs, unions)?;
                 }
 
                 while variables.len() > var_len {
@@ -1062,7 +1038,7 @@ fn lower_statement<'b, 'c>(
             let condition_block_index = blocks.len()-1;
 
             let instructions = &mut blocks.last_mut().expect("blocks have len of atleast 1").instructions;
-            let (c_offset, c_type) = lower_expression(condition, arena, stack_size, instructions, variables, functions, structs)?.ok_or(IRerror::EmptyType)?;
+            let (c_offset, c_type) = lower_expression(condition, arena, stack_size, instructions, variables, functions, structs, unions)?.ok_or(IRerror::EmptyType)?;
 
             if c_type != RegisterType::Bool {
                 return Err(IRerror::ConditionType { found: c_type });
@@ -1087,7 +1063,7 @@ fn lower_statement<'b, 'c>(
             let breaks_len = breaks.len();
 
             for s in *body {
-                lower_statement(s, arena, stack_size, blocks, variables, return_type, Some(condition_block_index as i32), functions, breaks, structs)?;
+                lower_statement(s, arena, stack_size, blocks, variables, return_type, Some(condition_block_index as i32), functions, breaks, structs, unions)?;
             }
 
             while variables.len() > var_len {
@@ -1129,14 +1105,14 @@ fn lower_statement<'b, 'c>(
         },
         Statement::Declaration { typ, name, value } => {
             let instructions = &mut blocks.last_mut().expect("blocks have len of atleast 1").instructions;
-            let reg_t = type_to_register(typ, arena)?;
+            let reg_t = type_to_register(typ, arena, structs, unions)?;
 
             if variables.iter().rev().find(|x| &x.0 == name).is_some() {
                 return Err(IRerror::DuplicateVariableName { name: arena.alloc_slice(name) });
             }
 
             if let Some(v) = value {
-                let (value_offset, value_type) = lower_expression(v, arena, stack_size, instructions, variables, functions, structs)?.ok_or(IRerror::EmptyType)?;
+                let (value_offset, value_type) = lower_expression(v, arena, stack_size, instructions, variables, functions, structs, unions)?.ok_or(IRerror::EmptyType)?;
                 
                 if value_type != reg_t {
                     return Err(IRerror::DeclarationDestinationType { expected: reg_t, found: value_type });
@@ -1153,7 +1129,7 @@ fn lower_statement<'b, 'c>(
             let breaks_len = breaks.len();
 
             if let Some(d) = declaration {
-                lower_statement(d, arena, stack_size, blocks, variables, return_type, last_loop_start, functions, breaks, structs)?;
+                lower_statement(d, arena, stack_size, blocks, variables, return_type, last_loop_start, functions, breaks, structs, unions)?;
             }
             
             blocks.push(Block { instructions: arena.vec_capacity(16) });
@@ -1161,7 +1137,7 @@ fn lower_statement<'b, 'c>(
 
             let instructions = &mut blocks.last_mut().expect("blocks have len of atleast 1").instructions;
             let condition_reg = if let Some(cond) = condition {
-                let (c_offset, c_type) = lower_expression(cond, arena, stack_size, instructions, variables, functions, structs)?.ok_or(IRerror::EmptyType)?;
+                let (c_offset, c_type) = lower_expression(cond, arena, stack_size, instructions, variables, functions, structs, unions)?.ok_or(IRerror::EmptyType)?;
 
                 if c_type != RegisterType::Bool {
                     return Err(IRerror::ConditionType { found: c_type });
@@ -1185,11 +1161,11 @@ fn lower_statement<'b, 'c>(
             blocks.push(Block { instructions: arena.vec_capacity(16) });
 
             for s in *body {
-                lower_statement(s, arena, stack_size, blocks, variables, return_type, Some(condition_block_index as i32), functions, breaks, structs)?;
+                lower_statement(s, arena, stack_size, blocks, variables, return_type, Some(condition_block_index as i32), functions, breaks, structs, unions)?;
             }
 
             if let Some(ite) = iteration {
-                lower_statement(ite, arena, stack_size, blocks, variables, return_type, Some(condition_block_index as i32), functions, breaks, structs)?;
+                lower_statement(ite, arena, stack_size, blocks, variables, return_type, Some(condition_block_index as i32), functions, breaks, structs, unions)?;
             }
 
             while variables.len() > var_len {
@@ -1225,7 +1201,7 @@ fn lower_statement<'b, 'c>(
             let breaks_len = breaks.len();
 
             for s in *body {
-                lower_statement(s, arena, stack_size, blocks, variables, return_type, Some(start_block_index as i32), functions, breaks, structs)?;
+                lower_statement(s, arena, stack_size, blocks, variables, return_type, Some(start_block_index as i32), functions, breaks, structs, unions)?;
             }
 
             while variables.len() > var_len {
@@ -1233,7 +1209,7 @@ fn lower_statement<'b, 'c>(
             }
 
             let instructions = &mut blocks.last_mut().expect("blocks have len of atleast 1").instructions;
-            let (c_offset, c_type) = lower_expression(condition, arena, stack_size, instructions, variables, functions, structs)?.ok_or(IRerror::EmptyType)?;
+            let (c_offset, c_type) = lower_expression(condition, arena, stack_size, instructions, variables, functions, structs, unions)?.ok_or(IRerror::EmptyType)?;
 
             if c_type != RegisterType::Bool {
                 return Err(IRerror::ConditionType { found: c_type });
@@ -1258,12 +1234,33 @@ fn lower_statement<'b, 'c>(
     }
     return Ok(());
 }
-fn type_to_register<'b>(typ: &Type, arena: &'b Arena) -> Result<RegisterType<'b>, IRerror<'b>> {
+fn type_to_register<'b>(typ: &Type, arena: &'b Arena, structs: &[Struct], unions: &[Union]) -> Result<RegisterType<'b>, IRerror<'b>> {
     match typ {
         Type::Name(name) => {
-            RegisterType::from_str(arena.alloc_slice(name)).ok_or(IRerror::InvalidType { typ: arena.alloc_slice(name) })
+            if structs.iter().find(|x | x.name == *name).is_some() {
+                return Ok(RegisterType::Struct(arena.alloc_slice(name)));
+            }
+            if unions.iter().find(|x | x.name == *name).is_some() {
+                return Ok(RegisterType::Struct(arena.alloc_slice(name)));
+            }
+            match *name {
+                b"i8" => return Ok(RegisterType::I8),
+                b"i16" => return Ok(RegisterType::I16),
+                b"i32" => return Ok(RegisterType::I32),
+                b"i64" => return Ok(RegisterType::I64),
+                b"u8" => return Ok(RegisterType::U8),
+                b"u16" => return Ok(RegisterType::U16),
+                b"u32" => return Ok(RegisterType::U32),
+                b"u64" => return Ok(RegisterType::U64),
+                b"f32" => return Ok(RegisterType::F32),
+                b"f64" => return Ok(RegisterType::F64),
+                b"bool" => return Ok(RegisterType::Bool),
+                _ => return Err(IRerror::InvalidType { typ: arena.alloc_slice(name) }),
+            }
         },
-        Type::Pointer(ptr) => Ok(RegisterType::Ptr(VariableType::Primitive(arena.alloc(type_to_register(ptr, arena)?)))),
+        Type::Pointer(t) => {
+            return Ok(RegisterType::Ptr(arena.alloc(type_to_register(t, arena, structs, unions)?)));
+        }
     }
 }
 #[derive(PartialEq, Clone, Debug, Copy)]
@@ -1283,13 +1280,10 @@ pub enum RegisterType<'b> {
 
     Bool,
 
-    Ptr(VariableType<'b>),
-}
-#[derive(PartialEq, Clone, Debug, Copy)]
-pub enum VariableType<'b> {
-    Primitive(&'b RegisterType<'b>),
+    Ptr(&'b RegisterType<'b>),
+
     Struct(&'b [u8]),
-    //Union, //(Union<'a, 'b>),
+    Union(&'b [u8]),
 }
 impl<'b> RegisterType<'b> {
     fn size(&self) -> Size {
@@ -1306,7 +1300,90 @@ impl<'b> RegisterType<'b> {
             RegisterType::F64 => Size::S64,
             RegisterType::Bool => Size::S8,
             RegisterType::Ptr(_) => Size::S64,
+            RegisterType::Struct(_) => todo!(),
+            RegisterType::Union(_) => todo!(),
         }
+    }
+    fn byte_offset<'d>(&self, arena: &'d Arena, structs: &[Struct], unions: &[Union]) -> Result<usize, IRerror<'d>> {
+        if self.is_primitive() {
+            return Ok(self.size().to_offset() as usize);
+        }
+        if let RegisterType::Struct(s) = self {
+            let st = structs.iter().find(|x | x.name == *s).unwrap();
+
+            let mut total_size = 0usize;
+            for f in st.fields {
+                let reg = type_to_register(&f.0, arena, structs, unions)?;
+                let offset = reg.byte_offset(arena, structs, unions)?;
+                let align = reg.align(arena, structs, unions)?;
+
+                total_size = total_size.next_multiple_of(align);
+                total_size += offset;
+            }
+            return Ok(total_size.next_multiple_of(self.align(arena, structs, unions)?));
+        }   
+        if let RegisterType::Union(union_name) = self {
+            let un = structs.iter().find(|x | x.name == *union_name).unwrap();
+
+            let mut max_size = 0usize;
+            for f in un.fields {
+                let reg = type_to_register(&f.0, arena, structs, unions)?;
+                let offset = reg.byte_offset(arena, structs, unions)?;
+                max_size = max_size.max(offset);
+            }
+            return Ok(max_size.next_multiple_of(self.align(arena, structs, unions)?));
+        }   
+        panic!();
+    }
+    fn align<'d>(&self, arena: &'d Arena, structs: &[Struct], unions: &[Union]) -> Result<usize, IRerror<'d>> {
+        if self.is_primitive() {
+            return Ok(self.size().to_offset() as usize);
+        }
+        if let RegisterType::Struct(s) = self {
+            let st = structs.iter().find(|x | x.name == *s).unwrap();
+
+            let mut max_align = 1usize;
+            for f in st.fields {
+                let reg = type_to_register(&f.0, arena, structs, unions)?;
+                let align = reg.align(arena, structs, unions)?;
+                max_align = max_align.max(align);
+            }
+            return Ok(max_align);
+        }   
+        if let RegisterType::Union(u) = self {
+            let un = unions.iter().find(|x | x.name == *u).unwrap();
+
+            let mut max_align = 1usize;
+            for f in un.fields {
+                let reg = type_to_register(&f.0, arena, structs, unions)?;
+                let align = reg.align(arena, structs, unions)?;
+                max_align = max_align.max(align);
+            }
+            return Ok(max_align);
+        }   
+        panic!();
+    }
+    fn field_offset<'d>(&self, arena: &'b Arena, structs: &[Struct], unions: &[Union], field: &[u8]) -> Result<(u32, RegisterType<'b>), IRerror<'b>> {
+        if let RegisterType::Union(union_name) = self {
+            let u = unions.iter().find(|x| x.name == *union_name).unwrap();
+            let f = u.fields.iter().find(|x| x.1 == field).unwrap();
+            let reg = type_to_register(&f.0, arena, structs, unions)?;
+            return Ok((0, reg));
+        }
+        if let RegisterType::Struct(struct_name) = self {
+            let s = structs.iter().find(|x| x.name == *struct_name).unwrap();
+            let mut offset = 0u32;
+            for (f_type, f_name) in s.fields {
+                let f_reg = type_to_register(f_type, arena, structs, unions).unwrap();
+                offset = offset.next_multiple_of(f_reg.size().to_offset());
+
+                if *f_name == field {
+                    return Ok((offset, type_to_register(f_type, arena, structs, unions)?));
+                }
+                offset += f_reg.size().to_offset();
+            }
+        }
+        panic!();
     }
     fn is_int(&self) -> bool {
         self.is_signed() || self.is_unsigned()
@@ -1336,30 +1413,21 @@ impl<'b> RegisterType<'b> {
             _=> false,
         }
     }
-    fn from_str(input: &[u8]) -> Option<RegisterType<'b>> {
-        Some(match input {
-            b"i8" => RegisterType::I8,
-            b"i16" => RegisterType::I16,
-            b"i32" => RegisterType::I32,
-            b"i64" => RegisterType::I64,
-            b"u8" => RegisterType::U8,
-            b"u16" => RegisterType::U16,
-            b"u32" => RegisterType::U32,
-            b"u64" => RegisterType::U64,
-            b"f32" => RegisterType::F32,
-            b"f64" => RegisterType::F64,
-            b"bool" => RegisterType::Bool,
-            _ => return None,
-        })
+    fn is_primitive(&self) -> bool {
+        self.is_int() || self.is_float() || *self == RegisterType::Bool
+    }
+    fn is_struct(&self) -> bool {
+        matches!(self, RegisterType::Struct(_))
+    }
+    fn is_union(&self) -> bool {
+        matches!(self, RegisterType::Union(_))
     }
     fn is_ptr(&self) -> bool {
         matches!(self, RegisterType::Ptr(_))
     }
     fn ptr_element_size(&self) -> Size {
-        if let RegisterType::Ptr(ptr) = self {
-            if let VariableType::Primitive(prim) = ptr {
-                return prim.size();
-            }
+        if let RegisterType::Ptr(t) = self {
+            return t.size();
         }
         panic!("type is not a pointer");
     }
@@ -1376,12 +1444,9 @@ impl<'b> RegisterType<'b> {
             RegisterType::F32 => return  "f32".to_string(),
             RegisterType::F64 => return  "f64".to_string(),
             RegisterType::Bool => return  "bool".to_string(),
-            RegisterType::Ptr(variable_type) => {
-                match variable_type {
-                    VariableType::Primitive(register_type) => "*".to_string() + &register_type.to_string(),
-                    VariableType::Struct(name) => format!("Struct: {}", String::from_utf8_lossy(name)),
-                }
-            },
+            RegisterType::Ptr(t) => "*".to_string() + &t.to_string(),
+            RegisterType::Struct(s) => format!("{:?}", s),
+            RegisterType::Union(u) => format!("{:?}", u),
         }
     }
 }

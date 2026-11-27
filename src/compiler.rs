@@ -16,6 +16,8 @@ pub fn compile(input_path: &str) -> Result<Vec<u8>, String> {
     let arena = Arena::new();
 
     let mut functions: Vec<ASTfunction<'_>> = Vec::new();
+    let mut structs = Vec::new();
+    let mut unions = Vec::new();
 
     let pars: &'static [(Type<'static>, &'static [u8])] = &[ (Type::Pointer(&Type::Name(b"u8")), b""), (Type::Name(b"u64"), b"") ];
     functions.push(ASTfunction { public: true, path: b"", return_type: None, name: b"print", parameters: pars, body: &[] });
@@ -45,8 +47,8 @@ pub fn compile(input_path: &str) -> Result<Vec<u8>, String> {
             },
             Fragment::Include(_) => todo!(),
             Fragment::Constant(_) => todo!(),
-            Fragment::Struct(_) => todo!(),
-            Fragment::Union(_) => todo!(),
+            Fragment::Struct(s) => structs.push(s),
+            Fragment::Union(u) => unions.push(u),
             Fragment::GlobalVariable(_) => todo!(),
         }
         fr = parse_file(&mut t, &arena, input_path);
@@ -68,7 +70,7 @@ pub fn compile(input_path: &str) -> Result<Vec<u8>, String> {
 
     for func in functions[2..].iter() {
         function_starts.push((func.name, instructions.len()));
-        let ir = match ir_lowerer::lower_function(&arena, func, &functions, &[]) {
+        let ir = match ir_lowerer::lower_function(&arena, func, &functions, &structs, &unions) {
             Ok(ir) => ir,
             Err(e) => return Err(ir_error(e)),
         };
@@ -91,7 +93,7 @@ fn parse_error(error: ParseError) -> String {
         ParseError::UnexpectedEndOfFile { line } => format!("Unexpected end of file!\nLine: {line}"),
         ParseError::ExpectedKeyword { expected, found, line } => format!("Expected keyword: {expected}, found: {found}!\nLine: {line}"),
         ParseError::ExpectedSymbol { expected, found, line } => format!("Expected symbol: \"{expected}\", found: \"{found}\"!\nLine: {line}"),
-        ParseError::ExpectedIdentifier { found, line } => format!("Expected idendifier, found: {found}!\nLine:{line}"),
+        ParseError::ExpectedIdentifier { found, line } => format!("Expected idendifier, found: \"{found}\"!\nLine:{line}"),
         ParseError::ExpectedOperator { found, line } => format!("Expected operator, found: {found}!\nLine: {line}"),
         ParseError::UnclosedBrackets { line } => format!("Unclosed brackets!\nLine: {line}"),
         ParseError::UnOpenedBrackets { line } => format!("Unopened brackets!\nLine: {line}"),
