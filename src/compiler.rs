@@ -7,6 +7,7 @@ use crate::ir_lowerer::IRerror;
 use crate::ir_lowerer::RegisterType;
 use crate::{arena::Arena, lexer::Lexer, parser::parse_file};
 use crate::parser::{ASTunaryOperator, ASTbinaryOperator, Fragment, Type, ParseError, ASTfunction};
+use crate::parser::{Struct, Union};
 
 pub fn compile(input_path: &str) -> Result<Vec<u8>, String> {
     let input = read(input_path).unwrap();
@@ -16,8 +17,8 @@ pub fn compile(input_path: &str) -> Result<Vec<u8>, String> {
     let arena = Arena::new();
 
     let mut functions: Vec<ASTfunction<'_>> = Vec::new();
-    let mut structs = Vec::new();
-    let mut unions = Vec::new();
+    let mut structs: Vec<Struct<'_>> = Vec::new();
+    let mut unions: Vec<Union<'_>> = Vec::new();
 
     let pars: &'static [(Type<'static>, &'static [u8])] = &[ (Type::Pointer(&Type::Name(b"u8")), b""), (Type::Name(b"u64"), b"") ];
     functions.push(ASTfunction { public: true, path: b"", return_type: None, name: b"print", parameters: pars, body: &[] });
@@ -47,8 +48,18 @@ pub fn compile(input_path: &str) -> Result<Vec<u8>, String> {
             },
             Fragment::Include(_) => todo!(),
             Fragment::Constant(_) => todo!(),
-            Fragment::Struct(s) => structs.push(s),
-            Fragment::Union(u) => unions.push(u),
+            Fragment::Struct(s) => {
+                if structs.iter().find(|x| x.name == s.name).is_some() {
+                    panic!();
+                }
+                structs.push(s)
+            },
+            Fragment::Union(u) => {
+                if unions.iter().find(|x| x.name == u.name).is_some() {
+                    panic!();
+                }
+                unions.push(u);
+            },
             Fragment::GlobalVariable(_) => todo!(),
         }
         fr = parse_file(&mut t, &arena, input_path);

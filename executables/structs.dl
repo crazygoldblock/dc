@@ -12,18 +12,18 @@ void print_int(i32 value) {
     return;
 }
 i32 main(*u8 args) {    
-    *Test t1 = Test { a: 333u64, b: 4i8, c: 99u32, d: 3u16 };
+    StructA s1 = StructA { a: 4, b: 8};
 
-    print_int(t1.a as i32);
-    print_int(t1.b as i32);
-    print_int(t1.c as i32);
-    print_int(t1.d as i32);
+    print_int(s1.a);
+    print_int(s1.b);
 
     return 0;
 }
-struct Test {
-    u64 a,
-    i8 b,
-    u32 c,
-    u16 d,
-} // 1
+struct StructA {
+    i32 a,
+    i32 b,
+} 
+struct StructB {
+    u16 f1,
+    i32 f2,
+} 

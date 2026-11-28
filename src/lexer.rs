@@ -23,6 +23,7 @@ impl<'a> PartialEq<&str> for Token<'a> {
 }
 #[derive(Debug)]
 pub struct TokenError;
+#[derive(Clone)]
 pub struct Checkpoint<'a> {
     state: State,
     index: usize,
@@ -72,7 +73,7 @@ impl<'a> Lexer<'a> {
                             continue;
                         }   
                     }
-                    if b"*/:=;->(){},#[]+-.!<>".contains(&current) {
+                    if b"*/:=;(){},#[]+-.!<>".contains(&current) {
                         self.index += 1;
                         self.last = &self.buffer[self.index-1..self.index];
                         return Ok(Token{ token: self.last});
@@ -103,7 +104,7 @@ impl<'a> Lexer<'a> {
                     self.index += 1;
                 },
                 State::Name{ start } => {
-                    if b" \r\n*/:=;->(){},#[]+-.!<>".contains(&current) {
+                    if b" \r\n*/:=;(){},#[]+-.!<>".contains(&current) {
                         self.state = State::Start;
                         self.last = &self.buffer[start..self.index];
                         return Ok(Token{ token: self.last});

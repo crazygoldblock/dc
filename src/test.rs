@@ -68,3 +68,30 @@ fn check_ast_and_ir() {
         }
     }
 }
+#[test]
+fn end_to_end_test() {
+    use std::process::Command;
+    use crate::compiler::compile;
+    use std::fs::write;
+
+    fn run_executable(source_name: &str, args: &[&str], expected: &str) {
+        match compile(&format!("./executable_test/{}.dl", source_name)) {
+            Ok(c) => {
+                let output_path = format!("./executable_test/{}.exe", source_name);
+                write(output_path, c).unwrap();
+
+                let output = Command::new(format!("./executable_test/{}.exe", source_name)).args(args).output().unwrap();
+
+                if output.status.code().unwrap_or(1) != 0 {
+                    panic!("RUNTIME ERROR: {}", String::from_utf8_lossy(&output.stdout).into_owned() + "\n" + &String::from_utf8_lossy(&output.stderr).into_owned());
+                }
+                assert_eq!(String::from_utf8_lossy(&output.stdout).into_owned(), expected, "Path: {}", format!("./executable_test/{}.dl", source_name));
+            },
+            Err(e) => panic!("COMPILE ERROR! Path: {}, Error: {e}", format!("./executable_test/{}.dl", source_name)),
+        }
+    }
+
+    run_executable("factorial", &["6"], "720\n");
+    run_executable("factorial", &["5"], "120\n");
+    run_executable("factorial", &["2"], "2\n");
+}

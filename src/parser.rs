@@ -320,7 +320,9 @@ fn parse_expression<'b>(tokens: &mut Lexer, arena: &'b Arena) -> Result<Expressi
     Ok(e)
 }
 fn parse_binary_expression<'b>(tokens: &mut Lexer, arena: &'b Arena, min_precedence: i8, bracket_depth: &mut usize) -> Result<Expression<'b>, ParseError<'b>> {
-
+    if tokens.peek()?.as_str() == ";" {
+        panic!();
+    }
     let mut left = if tokens.peek()? == "(" {
         tokens.next().unwrap();
         *bracket_depth += 1;
@@ -339,20 +341,22 @@ fn parse_binary_expression<'b>(tokens: &mut Lexer, arena: &'b Arena, min_precede
         }
     };
 
-    while let Ok(op_token) = tokens.peek() {
-        let precedence = get_operator_precedence(op_token.as_bytes());
+    let mut cp = tokens.checkpoint();
+    while let Ok(op_token) = parse_operator(tokens, arena) {
+        let precedence = get_operator_precedence(op_token);
         if precedence < min_precedence {
+            tokens.restore(cp.clone());
             break;
         }
-        if tokens.peek()? == "as" {
-            tokens.next()?;
+        let operator = op_token;
+
+        if operator == b"as" {
             left = Expression::Cast { 
                 expr: arena.alloc(left), 
                 typ: arena.alloc(parse_type(tokens, arena)?),
             };
         }
         else {
-            let operator = parse_operator(tokens, arena)?;
             let e = parse_binary_expression(tokens, arena, precedence + 1, bracket_depth)?;
 
             left = Expression::BinaryOperator {
@@ -361,7 +365,9 @@ fn parse_binary_expression<'b>(tokens: &mut Lexer, arena: &'b Arena, min_precede
                 right: arena.alloc(e),
             };
         }
+        cp = tokens.checkpoint();
     }
+    tokens.restore(cp);
 
     if tokens.peek()? == ")" && *bracket_depth > 0 {
         tokens.next().unwrap();
@@ -416,21 +422,22 @@ fn parse_primary<'b>(tokens: &mut Lexer, arena: &'b Arena) -> Result<Expression<
         if tokens.peek()? == "," { tokens.next().unwrap(); }
         
         while tokens.peek()? != "]" {
+            
             parameters.push(parse_expression(tokens, &arena)?);
             if tokens.peek()? == "," { tokens.next().unwrap(); }
         }
         expect_symbol(tokens, arena, "]")?;
-
+        
         return Ok(Expression::ArrayInit(parameters.array()));
     }
     if tokens.peek()?.as_bytes()[0].is_ascii_digit() {
         let cp = tokens.checkpoint();
-        if let Some(i) = parse_integer(tokens) {
-            return Ok(Expression::Integer { typ: i.1, value: i.0 });
-        }
-        tokens.restore(cp);
         if let Some(f) = parse_float(tokens, arena) {
             return Ok(Expression::Float { long: f.1, value: f.0 });
+        }
+        tokens.restore(cp);
+        if let Some(i) = parse_integer(tokens) {
+            return Ok(Expression::Integer { typ: i.1, value: i.0 });
         }
         return Err(ParseError::ExpectedNumberLiteral { line: arena.alloc_str(tokens.get_current_line()) });
     }
@@ -567,8 +574,8 @@ fn parse_float(tokens: &mut Lexer, arena: &Arena) -> Option<(f64, bool)> {
         if !input_left[i].is_ascii_digit() {
             return None;
         }
-        result += (input_left[i] - b'0') as f64;
         result *= 10.0;
+        result += (input_left[i] - b'0') as f64;
     }
 
     expect_symbol(tokens, arena,  ".").ok()?;
@@ -579,6 +586,7 @@ fn parse_float(tokens: &mut Lexer, arena: &Arena) -> Option<(f64, bool)> {
 
         if !input_right[i].is_ascii_digit() {
             result *= sign;
+            println!("FLOAT: {}", result);
             match &input_right[i..] {
                 b"f32" => return Some((result, false)),
                 b"f64" => return Some((result, true)),
@@ -588,6 +596,7 @@ fn parse_float(tokens: &mut Lexer, arena: &Arena) -> Option<(f64, bool)> {
         result += ((input_right[i] - b'0') as f64) * (0.1f64).powi(i as i32 +1);
     }
     result *= sign;
+    println!("FLOAT: {}", result);
     return Some((result, false));
 }
 fn get_operator_precedence(op: &[u8]) -> i8 {
@@ -816,7 +825,7 @@ fn parse_assignment<'b>(tokens: &mut Lexer, arena: &'b Arena) -> Result<Statemen
     let first = parse_expression(tokens, arena)?;
 
     let (destination, value) = if tokens.peek()? != ";" {
-        let op = parse_operator(tokens, arena)?;
+        let op = parse_assignment_operator(tokens, arena)?;
         let mut expr = parse_expression(tokens, arena)?;
 
         if op != b"=" {
@@ -860,17 +869,15 @@ fn next_identifier<'b>(tokens: &mut Lexer, arena: &'b Arena) -> Result<&'b [u8],
     }
 }
 fn parse_operator<'b>(tokens: &mut Lexer, arena: &'b Arena) -> Result<&'b [u8], ParseError<'b>> {
-    if b"*/:=;->(){},#[]+-.!<>".contains(&tokens.peek()?.as_bytes()[0]) {
+    if b"|&^=!<>+-*/%".contains(&tokens.peek()?.as_bytes()[0]) {
         let first = tokens.next()?;
-        if tokens.peek().is_err() {
-            return Ok(arena.alloc_slice(first.as_bytes()));
-        }
-        let cp1 = tokens.checkpoint();
-
+        let cp = tokens.checkpoint();
         let second = tokens.next()?;
+        // TODO: detect <<= and >>= operators
         if (first == "&" && second == "&") || (first == "|" && second == "|") ||
             (first == "<" && (second == "<" || second == "=")) ||
             (first == ">" && (second == ">" || second == "=")) || 
+            (second == "=" && (first == "=" || first == "!"))  || 
             (second == "=" && b"=!|^&+-*/%".contains(&first.as_bytes()[0])) {
             let operator = arena.alloc_slice(&[0u8, 0u8]);
             operator[0] = first.as_bytes()[0];
@@ -878,22 +885,38 @@ fn parse_operator<'b>(tokens: &mut Lexer, arena: &'b Arena) -> Result<&'b [u8], 
             return Ok(operator);
         }
 
-        if tokens.peek().is_err() {
-            panic!();
+        if b"|&^<>+-*/%".contains(&first.as_bytes()[0]) {
+            tokens.restore(cp);
+            return Ok(arena.alloc_slice(first.as_bytes()));
         }
-
-        let third = tokens.next()?;
-
-        if (first == "<" && second == "<" && third == "=") ||
-            (first == ">" && second == ">" && third == "=") {
-            let operator = arena.alloc_slice(&[0u8, 0u8, 0u8]);
-            operator[0] = first.as_bytes()[0];
-            operator[1] = second.as_bytes()[0];
-            operator[2] = third.as_bytes()[0];
-            return Ok(operator);
-        }
-        tokens.restore(cp1);
-        return Ok(arena.alloc_slice(first.as_bytes()));
+        tokens.restore(cp);
+        return Err(ParseError::ExpectedOperator { found: arena.alloc_str(second.as_str()), line: arena.alloc_str(tokens.get_current_line()) })
     }
-    panic!();
+    return Ok(arena.alloc_slice(tokens.next()?.as_bytes()));
+}
+fn parse_assignment_operator<'b>(tokens: &mut Lexer, arena: &'b Arena) -> Result<&'b [u8], ParseError<'b>> {
+    let first = tokens.next()?;
+    if first == "=" {
+        return Ok(b"=");
+    }
+    let second = tokens.next()?;
+        
+    if second == "=" && b"=!|^&+-*/%".contains(&first.as_bytes()[0]) {
+        let operator = arena.alloc_slice(&[0u8, 0u8]);
+        operator[0] = first.as_bytes()[0];
+        operator[1] = second.as_bytes()[0];
+        return Ok(operator);
+    }
+
+    let third = tokens.next()?;
+
+    if (first == "<" && second == "<" && third == "=") ||
+        (first == ">" && second == ">" && third == "=") {
+        let operator = arena.alloc_slice(&[0u8, 0u8, 0u8]);
+        operator[0] = first.as_bytes()[0];
+        operator[1] = second.as_bytes()[0];
+        operator[2] = third.as_bytes()[0];
+        return Ok(operator);
+    } 
+    return Err(ParseError::ExpectedOperator { found: arena.alloc_str(tokens.peek()?.as_str()), line: arena.alloc_str(tokens.get_current_line()) });
 }

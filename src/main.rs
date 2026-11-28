@@ -1,6 +1,6 @@
 //#![no_std]
 
-use std::{env::args, fs::write};
+use std::{env::{args, set_var}, fs::write, process::exit};
 
 use crate::compiler::compile;
 
@@ -14,6 +14,9 @@ mod compiler;
 mod test;
 
 fn main() {
+
+    unsafe { set_var("RUST_BACKTRACE", "1"); }
+
     let mut args = args();
     let input = args.nth(1).unwrap();
     let output = match args.next() {
@@ -25,6 +28,6 @@ fn main() {
 
     match executable {
         Ok(c) => write(output, c).unwrap(),
-        Err(e) => println!("{e}"),
+        Err(e) => {println!("{e}"); exit(1)},
     }
 }
