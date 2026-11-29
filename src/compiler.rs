@@ -1,13 +1,12 @@
+use std::collections::HashMap;
 use std::fs::read;
 
 use crate::assembly_lowerer;
 use crate::exe_builder::build;
-use crate::ir_lowerer;
-use crate::ir_lowerer::IRerror;
-use crate::ir_lowerer::RegisterType;
-use crate::{arena::Arena, lexer::Lexer, parser::parse_file};
-use crate::parser::{ASTunaryOperator, ASTbinaryOperator, Fragment, Type, ParseError, ASTfunction};
-use crate::parser::{Struct, Union};
+use crate::ir_lowerer::{self, IRerror, RegisterType};
+use crate::arena::Arena; 
+use crate::lexer::Lexer;
+use crate::parser::{parse_file, ASTunaryOperator, ASTbinaryOperator, Fragment, Type, ParseError, ASTfunction};
 
 pub fn compile(input_path: &str) -> Result<Vec<u8>, String> {
     let input = read(input_path).unwrap();
@@ -16,21 +15,21 @@ pub fn compile(input_path: &str) -> Result<Vec<u8>, String> {
 
     let arena = Arena::new();
 
-    let mut functions: Vec<ASTfunction<'_>> = Vec::new();
-    let mut structs: Vec<Struct<'_>> = Vec::new();
-    let mut unions: Vec<Union<'_>> = Vec::new();
+    let mut functions: HashMap<Box<[u8]>, ASTfunction<'_>> = HashMap::new();
+    let mut structs = HashMap::new();
+    let mut unions = HashMap::new();
 
     let pars: &'static [(Type<'static>, &'static [u8])] = &[ (Type::Pointer(&Type::Name(b"u8")), b""), (Type::Name(b"u64"), b"") ];
-    functions.push(ASTfunction { public: true, path: b"", return_type: None, name: b"print", parameters: pars, body: &[] });
+    functions.insert(b"print".to_vec().into(),ASTfunction { public: true, path: b"", return_type: None, name: b"print", parameters: pars, body: &[] });
 
     let pars: &'static [(Type<'static>, &'static [u8])] = &[ (Type::Name(b"i32"), b"") ];
-    functions.push(ASTfunction { public: true, path: b"", return_type: None, name: b"exit", parameters: pars, body: &[] });
+    functions.insert(b"exit".to_vec().into(), ASTfunction { public: true, path: b"", return_type: None, name: b"exit", parameters: pars, body: &[] });
 
     let mut fr = parse_file(&mut t, &arena, input_path);
     while let Ok(f) = fr {
         match f {
             Fragment::ASTfunction(astfunction) => {
-                if functions.iter().find(|x| x.name == astfunction.name).is_some() {
+                if functions.get(astfunction.name).is_some() {
                     panic!();
                 }
                 if astfunction.name == b"main" {
@@ -44,21 +43,21 @@ pub fn compile(input_path: &str) -> Result<Vec<u8>, String> {
                         panic!();
                     }
                 }
-                functions.push(astfunction);
+                functions.insert(astfunction.name.to_vec().into(), astfunction);
             },
             Fragment::Include(_) => todo!(),
             Fragment::Constant(_) => todo!(),
             Fragment::Struct(s) => {
-                if structs.iter().find(|x| x.name == s.name).is_some() {
+                if structs.get(s.name).is_some() {
                     panic!();
                 }
-                structs.push(s)
+                structs.insert(s.name.to_vec().into(), s);
             },
             Fragment::Union(u) => {
-                if unions.iter().find(|x| x.name == u.name).is_some() {
+                if unions.get(u.name).is_some() {
                     panic!();
                 }
-                unions.push(u);
+                unions.insert(u.name.to_vec().into(), u);
             },
             Fragment::GlobalVariable(_) => todo!(),
         }
@@ -79,7 +78,10 @@ pub fn compile(input_path: &str) -> Result<Vec<u8>, String> {
     function_starts.push((b"print", 33));
     function_starts.push((b"exit", 107));
 
-    for func in functions[2..].iter() {
+    for (_, func) in functions.iter() {
+        if func.name == b"print" || func.name == b"exit" {
+            continue;
+        }
         function_starts.push((func.name, instructions.len()));
         let ir = match ir_lowerer::lower_function(&arena, func, &functions, &structs, &unions) {
             Ok(ir) => ir,

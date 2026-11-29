@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt::{self, Debug, Formatter};
 
 use crate::arena::{Arena, VecArena};
@@ -278,15 +279,15 @@ pub enum IRerror<'a> {
 pub fn lower_function<'b>(
     arena: &'b Arena,
     function: &ASTfunction,
-    functions: &[ASTfunction],
-    structs: &[Struct],
-    unions: &[Union],
+    functions: &HashMap<Box<[u8]>, ASTfunction>,
+    structs: &HashMap<Box<[u8]>, Struct>,
+    unions: &HashMap<Box<[u8]>, Union>,
 ) -> Result<IRfunction<'b>, IRerror<'b>> {
     let mut blocks = arena.vec_capacity(8);
     blocks.push(Block { instructions: arena.vec_capacity(16) });
 
-    let mut variables = Vec::new();
-    let mut breaks = Vec::new();
+    let mut variables = arena.vec_capacity(8);
+    let mut breaks = arena.vec_capacity(2);
     let mut stack_size = 0;
     let parameters = arena.alloc_array(RegisterType::Bool, function.parameters.len());
 
@@ -334,10 +335,10 @@ fn lower_expression<'a, 'b, 'c>(
     arena: &'c Arena, 
     stack_size: &mut u32, 
     instructions: &mut VecArena<'c, Instruction<'c>>,
-    variables: &mut Vec<(&'a [u8], u32, RegisterType<'c>)>,
-    functions: &[ASTfunction],
-    structs: &[Struct],
-    unions: &[Union],
+    variables: &mut VecArena<(&'a [u8], u32, RegisterType<'c>)>,
+    functions: &HashMap<Box<[u8]>, ASTfunction>,
+    structs: &HashMap<Box<[u8]>, Struct>,
+    unions: &HashMap<Box<[u8]>, Union>,
 ) -> Result<Option<(u32, RegisterType<'c>)>, IRerror<'c>> {
 
     match expression {
@@ -359,7 +360,7 @@ fn lower_expression<'a, 'b, 'c>(
             return Ok(Some((*stack_size, RegisterType::Bool)));
         },
         Expression::Name(n) => {
-            let (_, offset, reg) = variables.iter().rev().find(|x| &x.0 == n).ok_or(IRerror::VarNameNotFound { name: arena.alloc_slice(n) })?;
+            let (_, offset, reg) = variables.array().iter().rev().find(|x| &x.0 == n).ok_or(IRerror::VarNameNotFound { name: arena.alloc_slice(n) })?;
 
             let size = reg.byte_offset(arena, structs, unions)? as u32; 
             stack_push_struct(stack_size, size, reg.align(arena, structs, unions)? as u32);
@@ -788,7 +789,7 @@ fn lower_expression<'a, 'b, 'c>(
         },
         Expression::Call { name, parameters } => {
             let register_paratemers = arena.alloc_array(0u32, parameters.len());
-            let function = functions.iter().find(|x| x.name == *name).ok_or(IRerror::FunctionNotFound { name: arena.alloc_slice(name) })?;
+            let function = functions.get(*name).ok_or(IRerror::FunctionNotFound { name: arena.alloc_slice(name) })?;
             if function.parameters.len() != parameters.len() { 
                 return Err(IRerror::CallParametersCount { expected: function.parameters.len()as u8, found: parameters.len()as u8 });
             }
@@ -852,10 +853,10 @@ fn lower_expression<'a, 'b, 'c>(
             return Ok(Some((*stack_size, ret_type)));
         },
         Expression::StructInit { name, fields } => {
-            let reg = if let Some(s) = structs.iter().find(|x| x.name == *name) {
+            let reg = if let Some(s) = structs.get(*name) {
                 RegisterType::Struct(arena.alloc_slice(s.name))
             }
-            else if let Some(u) = unions.iter().find(|x| x.name == *name) {
+            else if let Some(u) = unions.get(*name) {
                 RegisterType::Union(arena.alloc_slice(u.name))
             }
             else { panic!(); };
@@ -892,13 +893,13 @@ fn lower_statement<'b, 'c>(
     arena: &'c Arena,
     stack_size: &mut u32, 
     blocks: &mut VecArena<'c, Block<'c>>,
-    variables: &mut Vec<(&'b [u8], u32, RegisterType<'c>)>,
+    variables: &mut VecArena<(&'b [u8], u32, RegisterType<'c>)>,
     return_type: Option<RegisterType<'c>>,
     last_loop_start: Option<i32>,
-    functions: &[ASTfunction],
-    breaks: &mut Vec<(usize, usize)>,
-    structs: &[Struct],
-    unions: &[Union],
+    functions: &HashMap<Box<[u8]>, ASTfunction>,
+    breaks: &mut VecArena<(usize, usize)>,
+    structs: &HashMap<Box<[u8]>, Struct>,
+    unions: &HashMap<Box<[u8]>, Union>,
 ) -> Result<(), IRerror<'c>> {
     match statement {
         Statement::Assignment { destination, value } => {
@@ -908,7 +909,7 @@ fn lower_statement<'b, 'c>(
             if let Some(d) = destination {
                 let (value_offset, value_type) = value.ok_or(IRerror::EmptyType)?;
                 if let Expression::Name(n) = d {
-                    let (_, dest_offset, dest_type) = variables.iter().find(|x| &x.0 == n)
+                    let (_, dest_offset, dest_type) = variables.array().iter().find(|x| &x.0 == n)
                         .ok_or(IRerror::VarNameNotFound { name: arena.alloc_slice(n) })?;
 
                     if *dest_type != value_type {
@@ -921,7 +922,7 @@ fn lower_statement<'b, 'c>(
                         return Err(IRerror::LeftsideOpNotDeref);
                     }
                     if let Expression::Name(n) = expr { 
-                        let ptr = variables.iter().find(|x| x.0 == *n)
+                        let ptr = variables.array().iter().find(|x| x.0 == *n)
                             .ok_or(IRerror::VarNameNotFound { name: arena.alloc_slice(n) })?;
                         if !ptr.2.is_ptr() { 
                             return Err(IRerror::UnaryOperatorType { operator: ASTunaryOperator::Dereference, found: ptr.2 });
@@ -935,7 +936,7 @@ fn lower_statement<'b, 'c>(
                 else if let Expression::Field { expr, field } = d {
                     let Expression::Name(var_name) = expr else { panic!() };
 
-                    let (_, var_offset, var_reg) = variables.iter().find(|x| x.0 == *var_name).unwrap();
+                    let (_, var_offset, var_reg) = variables.array().iter().find(|x| x.0 == *var_name).unwrap();
                         
                     let RegisterType::Ptr(reg) = var_reg else { panic!() }; 
 
@@ -995,7 +996,9 @@ fn lower_statement<'b, 'c>(
                 lower_statement(s, arena, stack_size, blocks, variables, return_type, last_loop_start, functions, breaks, structs, unions)?;
             }
 
-            variables.truncate(var_len);
+            while variables.len() > var_len {
+                variables.pop();
+            }
 
             let next_index = blocks.len();
 
@@ -1076,11 +1079,14 @@ fn lower_statement<'b, 'c>(
                 label: next_block_index as i32, 
             });
 
-            for (block_index,instruction_index) in &breaks[breaks_len..] {
+            for (block_index,instruction_index) in &breaks.array()[breaks_len..] {
                 *blocks.get_mut(*block_index).expect("saved index").instructions.get_mut(*instruction_index).expect("saved index") 
                     = Instruction::Jump { label: next_block_index as i32 };
             }
-            breaks.truncate(breaks_len);
+
+            while breaks.len() > breaks_len {
+                breaks.pop();
+            }
             
             blocks.push(Block { instructions: arena.vec_capacity(16) });
         },
@@ -1102,7 +1108,7 @@ fn lower_statement<'b, 'c>(
             let instructions = &mut blocks.last_mut().expect("blocks have len of atleast 1").instructions;
             let reg_t = type_to_register(typ, arena, structs, unions)?;
 
-            if variables.iter().rev().find(|x| &x.0 == name).is_some() {
+            if variables.array().iter().rev().find(|x| &x.0 == name).is_some() {
                 return Err(IRerror::DuplicateVariableName { name: arena.alloc_slice(name) });
             }
 
@@ -1180,11 +1186,14 @@ fn lower_statement<'b, 'c>(
                 });
             }
 
-            for (block_index, instruction_index) in &breaks[breaks_len..] {
+            for (block_index, instruction_index) in &breaks.array()[breaks_len..] {
                 *blocks.get_mut(*block_index).expect("saved index").instructions.get_mut(*instruction_index).expect("saved index") 
                     = Instruction::Jump { label: next_block_index as i32 };
             }
-            breaks.truncate(breaks_len);
+
+            while breaks.len() > breaks_len {
+                breaks.pop();
+            }
             
             blocks.push(Block { instructions: arena.vec_capacity(16) });
         },
@@ -1217,11 +1226,14 @@ fn lower_statement<'b, 'c>(
                 label: next_block_index as i32, 
             });
 
-            for (block_index,instruction_index) in &breaks[breaks_len..] {
+            for (block_index,instruction_index) in &breaks.array()[breaks_len..] {
                 *blocks.get_mut(*block_index).expect("saved index").instructions.get_mut(*instruction_index).expect("saved index") 
                     = Instruction::Jump { label: next_block_index as i32 };
             }
-            breaks.truncate(breaks_len);
+
+            while breaks.len() > breaks_len {
+                breaks.pop();
+            }
 
             blocks.push(Block { instructions: arena.vec_capacity(16) });
         },
@@ -1229,13 +1241,13 @@ fn lower_statement<'b, 'c>(
     }
     return Ok(());
 }
-fn type_to_register<'b>(typ: &Type, arena: &'b Arena, structs: &[Struct], unions: &[Union]) -> Result<RegisterType<'b>, IRerror<'b>> {
+fn type_to_register<'b>(typ: &Type, arena: &'b Arena, structs: &HashMap<Box<[u8]>, Struct>, unions: &HashMap<Box<[u8]>, Union>) -> Result<RegisterType<'b>, IRerror<'b>> {
     match typ {
         Type::Name(name) => {
-            if structs.iter().find(|x | x.name == *name).is_some() {
+            if structs.get(*name).is_some() {
                 return Ok(RegisterType::Struct(arena.alloc_slice(name)));
             }
-            if unions.iter().find(|x | x.name == *name).is_some() {
+            if unions.get(*name).is_some() {
                 return Ok(RegisterType::Struct(arena.alloc_slice(name)));
             }
             match *name {
@@ -1299,12 +1311,12 @@ impl<'b> RegisterType<'b> {
             RegisterType::Union(_) => todo!(),
         }
     }
-    fn byte_offset<'d>(&self, arena: &'d Arena, structs: &[Struct], unions: &[Union]) -> Result<usize, IRerror<'d>> {
+    fn byte_offset<'d>(&self, arena: &'d Arena, structs: &HashMap<Box<[u8]>, Struct>, unions: &HashMap<Box<[u8]>, Union>) -> Result<usize, IRerror<'d>> {
         if self.is_primitive() {
             return Ok(self.size().to_offset() as usize);
         }
         if let RegisterType::Struct(s) = self {
-            let st = structs.iter().find(|x | x.name == *s).unwrap();
+            let st = structs.get(*s).unwrap();
 
             let mut total_size = 0usize;
             for f in st.fields {
@@ -1318,7 +1330,7 @@ impl<'b> RegisterType<'b> {
             return Ok(total_size.next_multiple_of(self.align(arena, structs, unions)?));
         }   
         if let RegisterType::Union(union_name) = self {
-            let un = structs.iter().find(|x | x.name == *union_name).unwrap();
+            let un = unions.get(*union_name).unwrap();
 
             let mut max_size = 0usize;
             for f in un.fields {
@@ -1330,12 +1342,12 @@ impl<'b> RegisterType<'b> {
         }   
         panic!();
     }
-    fn align<'d>(&self, arena: &'d Arena, structs: &[Struct], unions: &[Union]) -> Result<usize, IRerror<'d>> {
+    fn align<'d>(&self, arena: &'d Arena, structs: &HashMap<Box<[u8]>, Struct>, unions: &HashMap<Box<[u8]>, Union>) -> Result<usize, IRerror<'d>> {
         if self.is_primitive() {
             return Ok(self.size().to_offset() as usize);
         }
         if let RegisterType::Struct(s) = self {
-            let st = structs.iter().find(|x | x.name == *s).unwrap();
+            let st = structs.get(*s).unwrap();
 
             let mut max_align = 1usize;
             for f in st.fields {
@@ -1346,7 +1358,7 @@ impl<'b> RegisterType<'b> {
             return Ok(max_align);
         }   
         if let RegisterType::Union(u) = self {
-            let un = unions.iter().find(|x | x.name == *u).unwrap();
+            let un = unions.get(*u).unwrap();
 
             let mut max_align = 1usize;
             for f in un.fields {
@@ -1358,15 +1370,15 @@ impl<'b> RegisterType<'b> {
         }   
         panic!();
     }
-    fn field_offset<'d>(&self, arena: &'b Arena, structs: &[Struct], unions: &[Union], field: &[u8]) -> Result<(u32, RegisterType<'b>), IRerror<'b>> {
+    fn field_offset<'d>(&self, arena: &'b Arena, structs: &HashMap<Box<[u8]>, Struct>, unions: &HashMap<Box<[u8]>, Union>, field: &[u8]) -> Result<(u32, RegisterType<'b>), IRerror<'b>> {
         if let RegisterType::Union(union_name) = self {
-            let u = unions.iter().find(|x| x.name == *union_name).unwrap();
+            let u = unions.get(*union_name).unwrap();
             let f = u.fields.iter().find(|x| x.1 == field).unwrap();
             let reg = type_to_register(&f.0, arena, structs, unions)?;
             return Ok((0, reg));
         }
         if let RegisterType::Struct(struct_name) = self {
-            let s = structs.iter().find(|x| x.name == *struct_name).unwrap();
+            let s = structs.get(*struct_name).unwrap();
             let mut offset = 0u32;
             for (f_type, f_name) in s.fields {
                 let f_reg = type_to_register(f_type, arena, structs, unions).unwrap();

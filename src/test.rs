@@ -7,6 +7,7 @@ fn check_ast_and_ir() {
     use crate::lexer::Lexer;
     use crate::parser::{Fragment, parse_file, ParseError};
     use crate::assembly_lowerer;
+    use std::collections::HashMap;
 
     for entry in read_dir("./inputs").unwrap() {
         let entry = entry.unwrap();
@@ -30,7 +31,7 @@ fn check_ast_and_ir() {
                         ast += &format!("{:?}", fr);
 
                         if let Fragment::ASTfunction(func) = fr {
-                            let cf = lower_function(&arena, &func, &[], &[], &[]).unwrap();
+                            let cf = lower_function(&arena, &func, &HashMap::new(), &HashMap::new(), &HashMap::new()).unwrap();
                             ir += &format!("{:?}", cf);
                             assembly_lowerer::lower_function(&cf, &mut instructions, &arena, &arena, &mut function_calls);
                         }
