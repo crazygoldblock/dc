@@ -95,4 +95,14 @@ fn end_to_end_test() {
     run_executable("factorial", &["6"], "720\n");
     run_executable("factorial", &["5"], "120\n");
     run_executable("factorial", &["2"], "2\n");
+
+    run_executable("loops", &[], "2\n3\n5\n7\n11\n13\n17\n19\n23\n");
+
+    run_executable("primes", &[], 
+        "2\n3\n5\n7\n11\n13\n17\n19\n23\n29\n31\n37\n41\n43\n47\n53\n59\n61\n67\n71\n73\n79\n83\n89\n97\n"
+    );
+
+    run_executable("structs", &[], 
+        "-4\n-13\n44\n12\n-99\n64\n9\n1\n6\n-32\n0\n1\n0\n613\n"
+    );
 }

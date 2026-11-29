@@ -1,0 +1,81 @@
+void print_int(i32 value) {
+    bool negative = false;
+    if value < 0 {
+        negative = true;
+        value *= -1;
+    }
+    *u8 buffer = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 48u8, 10u8];
+    i32 len = 1;
+    buffer += 9u64;
+    if value == 0 {
+        len += 1;
+        buffer -= 1u64;
+    }
+    while value != 0 {
+        *buffer = ((value % 10) + 48) as u8;
+        buffer -= 1u64;
+        value /= 10;
+        len += 1;
+    }
+    if negative {
+        *buffer = 45u8;
+        buffer -= 1u64;
+        len += 1;
+    }
+    print(buffer + 1u64, len as u64);
+}
+i32 main(*u8 args) {    
+    StructA s1 = StructA { a: -4i8, b: -13.6f64, c: StructB{ a: 44u8, b: 12.0, c: -99i16 }, d: 64u16, e: 9.9f32, f: StructB{ a: 1u8, b: 6.6f32, c: -32i16 } };
+
+    print_int(s1.a as i32);
+    print_int(s1.b as i32);
+    print_int(s1.c.a as i32);
+    print_int(s1.c.b as i32);
+    print_int(s1.c.c as i32);
+    print_int(s1.d as i32);
+    print_int(s1.e as i32);
+    print_int(s1.f.a as i32);
+    print_int(s1.f.b as i32);
+    print_int(s1.f.c as i32);
+
+    UnionA u1 = UnionA { b: 256u16 };
+
+    print_int(u1.a.a as i32);
+    print_int(u1.a.b as i32);
+
+    UnionB u2 = UnionB { b: 0u32 };
+
+    print_int(u2.b as i32);
+
+    UnionB u3 = UnionB { b: 1142505472u32 };
+
+    print_int(u3.a as i32);
+
+    return 0;
+}
+struct StructA {
+    i8 a,
+    f64 b,
+    StructB c,
+    u16 d,
+    f32 e,
+    StructB f,
+} 
+struct StructB {
+    u8 a,
+    f32 b,
+    i16 c,
+} 
+union UnionA {
+    Array1 a,
+    u16 b,
+    i16 c,
+}
+struct Array1 {
+    u8 a,
+    u8 b,
+}
+union UnionB {
+    f32 a,
+    u32 b,
+}

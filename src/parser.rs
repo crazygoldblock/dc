@@ -345,7 +345,6 @@ fn parse_binary_expression<'b>(tokens: &mut Lexer, arena: &'b Arena, min_precede
     while let Ok(op_token) = parse_operator(tokens, arena) {
         let precedence = get_operator_precedence(op_token);
         if precedence < min_precedence {
-            tokens.restore(cp.clone());
             break;
         }
         let operator = op_token;
@@ -452,22 +451,11 @@ fn parse_primary<'b>(tokens: &mut Lexer, arena: &'b Arena) -> Result<Expression<
 
     let identifier = next_identifier(tokens, arena)?;
 
-    if tokens.peek()? == "{" {
-        tokens.next().unwrap();
-        let mut fields = arena.vec_capacity(16);
-
-        while tokens.peek()? != "}" {
-            let name = next_identifier(tokens, arena)?;
-            expect_symbol(tokens, arena, ":")?;
-            let value = parse_expression(tokens, &arena)?;
-
-            fields.push((name, value));
-            if tokens.peek()? == "," { tokens.next().unwrap(); }
-        }
-        expect_symbol(tokens, arena, "}")?;
-
-        return Ok(Expression::StructInit{ name: identifier, fields: fields.array()});
+    let cp = tokens.checkpoint();
+    if let Ok(s) = parse_struct_init(tokens, arena, identifier) {
+        return Ok(s);
     }
+    tokens.restore(cp);
 
     let mut expr = Expression::Name(identifier);
 
@@ -512,6 +500,21 @@ fn parse_primary<'b>(tokens: &mut Lexer, arena: &'b Arena) -> Result<Expression<
         }
     }
     Ok(expr)
+}
+fn parse_struct_init<'b>(tokens: &mut Lexer, arena: &'b Arena, identifier: &'b [u8]) -> Result<Expression<'b>, ParseError<'b>> {
+    expect_symbol(tokens, arena, "{")?;
+    let mut fields = arena.vec_capacity(16);
+
+    while tokens.peek()? != "}" {
+        let name = next_identifier(tokens, arena)?;
+        expect_symbol(tokens, arena, ":")?;
+        let value = parse_expression(tokens, &arena)?;
+
+        fields.push((name, value));
+        if tokens.peek()? == "," { tokens.next().unwrap(); }
+    }
+    expect_symbol(tokens, arena, "}")?;
+    return Ok(Expression::StructInit{ name: identifier, fields: fields.array()});
 }
 fn parse_integer(tokens: &mut Lexer) -> Option<(u64, &'static str)> {
     fn check(value: i128, signed: bool, max: i128) -> Option<i128> {
@@ -586,7 +589,6 @@ fn parse_float(tokens: &mut Lexer, arena: &Arena) -> Option<(f64, bool)> {
 
         if !input_right[i].is_ascii_digit() {
             result *= sign;
-            println!("FLOAT: {}", result);
             match &input_right[i..] {
                 b"f32" => return Some((result, false)),
                 b"f64" => return Some((result, true)),
@@ -596,7 +598,6 @@ fn parse_float(tokens: &mut Lexer, arena: &Arena) -> Option<(f64, bool)> {
         result += ((input_right[i] - b'0') as f64) * (0.1f64).powi(i as i32 +1);
     }
     result *= sign;
-    println!("FLOAT: {}", result);
     return Some((result, false));
 }
 fn get_operator_precedence(op: &[u8]) -> i8 {

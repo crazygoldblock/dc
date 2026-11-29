@@ -643,15 +643,21 @@ fn lower_expression<'a, 'b, 'c>(
 
             match operator {
                 ASTunaryOperator::Sub => {
-                    if !typ.is_int() {
+                    if !typ.is_int() && !typ.is_float() {
                         return Err(IRerror::UnaryOperatorType { operator: ASTunaryOperator::Sub, found: typ });
                     } 
                     let size = typ.size();
                     stack_push(stack_size, size);
-                    instructions.push(Instruction::Immediate { destination: *stack_size, value: 0, size });
+                    if typ.is_int() {
+                        instructions.push(Instruction::Immediate { destination: *stack_size, value: 0, size });
+                    }
+                    else {
+                        instructions.push(Instruction::ImmediateFloat { long: typ.size() == Size::S64, destination: *stack_size, value: 0.0 });
+                    }
+                    
                     instructions.push(Instruction::BinaryOperation { 
                         size, 
-                        operation: IRbinaryOperator::Sub, 
+                        operation: if typ.is_int() {IRbinaryOperator::Sub} else {IRbinaryOperator::Fsub}, 
                         destination: *stack_size, 
                         left: *stack_size, 
                         right: offset,
@@ -824,7 +830,6 @@ fn lower_expression<'a, 'b, 'c>(
             let (field_offset, field_reg) = value_reg.field_offset(arena, structs, unions, field)?;
             let field_size = field_reg.byte_offset(arena, structs, unions)? as u32; 
             stack_push_struct(stack_size, field_size, field_reg.align(arena, structs, unions)? as u32);
-            println!("VALUE OFFSET: {}, FIELD OFFSET: {}, STACK SIZE: {}", value_offset, field_offset, stack_size);
             memcpy_stack(instructions, value_offset - field_offset, *stack_size, field_size);
             return Ok(Some((*stack_size, field_reg)));
         },
@@ -880,7 +885,7 @@ fn lower_expression<'a, 'b, 'c>(
                     .ok_or(IRerror::EmptyType)?;
 
                 if field_reg != value_type {
-                    panic!();
+                    panic!("FIELD REG: {:?}, VALUE REG: {:?}", field_reg, value_type);
                 }
                 memcpy_stack(instructions, value_offset, struct_stack_start - field_offset, value_type.byte_offset(arena, structs, unions)? as u32);
             }
@@ -924,8 +929,11 @@ fn lower_statement<'b, 'c>(
                     if let Expression::Name(n) = expr { 
                         let ptr = variables.array().iter().find(|x| x.0 == *n)
                             .ok_or(IRerror::VarNameNotFound { name: arena.alloc_slice(n) })?;
-                        if !ptr.2.is_ptr() { 
-                            return Err(IRerror::UnaryOperatorType { operator: ASTunaryOperator::Dereference, found: ptr.2 });
+                        let RegisterType::Ptr(ptr_type) = ptr.2 else  
+                            { return Err(IRerror::UnaryOperatorType { operator: ASTunaryOperator::Dereference, found: ptr.2 }); };
+
+                        if *ptr_type != value_type {
+                            panic!();
                         }
                         instructions.push(Instruction::Store { size: value_type.size(), source: value_offset, address: ptr.1 });
                     }
@@ -1248,7 +1256,7 @@ fn type_to_register<'b>(typ: &Type, arena: &'b Arena, structs: &HashMap<Box<[u8]
                 return Ok(RegisterType::Struct(arena.alloc_slice(name)));
             }
             if unions.get(*name).is_some() {
-                return Ok(RegisterType::Struct(arena.alloc_slice(name)));
+                return Ok(RegisterType::Union(arena.alloc_slice(name)));
             }
             match *name {
                 b"i8" => return Ok(RegisterType::I8),
@@ -1443,8 +1451,8 @@ impl<'b> RegisterType<'b> {
             RegisterType::F64 => return  "f64".to_string(),
             RegisterType::Bool => return  "bool".to_string(),
             RegisterType::Ptr(t) => "*".to_string() + &t.to_string(),
-            RegisterType::Struct(s) => format!("{:?}", s),
-            RegisterType::Union(u) => format!("{:?}", u),
+            RegisterType::Struct(s) => format!("{:?}", String::from_utf8_lossy(s)),
+            RegisterType::Union(u) => format!("{:?}", String::from_utf8_lossy(u)),
         }
     }
 }
