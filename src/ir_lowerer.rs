@@ -622,7 +622,13 @@ fn lower_expression<'a, 'b, 'c>(
                     let ptr_offset = *stack_size;
                     stack_push_struct(stack_size, element_size, element_reg.align(arena, structs, unions)? as u32);
                     let dest_offset = *stack_size;
-                    memcpy_load(instructions, stack_size, ptr_offset, dest_offset, element_size);
+
+                    if element_reg.is_primitive() {
+                        instructions.push(Instruction::Load { size: element_reg.size(), destination: dest_offset, address: ptr_offset });
+                    }
+                    else {
+                        memcpy_load(instructions, stack_size, ptr_offset, dest_offset, element_size);
+                    }
                     return Ok(Some((dest_offset, *element_reg)));
                 },
             };
@@ -700,7 +706,13 @@ fn lower_expression<'a, 'b, 'c>(
                         let size = prim.byte_offset(arena, structs, unions)? as u32;
                         stack_push_struct(stack_size, size, prim.align(arena, structs, unions)? as u32);
                         let result_offset = *stack_size;
-                        memcpy_load(instructions, stack_size, offset, *stack_size, size);
+
+                        if prim.is_primitive() {
+                            instructions.push(Instruction::Load { size: prim.size(), destination: result_offset, address: offset });
+                        }
+                        else {
+                            memcpy_load(instructions, stack_size, offset, result_offset, size);
+                        }
                         return Ok(Some((result_offset, *prim)));
                     }
                     else { 
@@ -926,19 +938,20 @@ fn lower_statement<'b, 'c>(
                     if *operator != ASTunaryOperator::Dereference {
                         return Err(IRerror::LeftsideOpNotDeref);
                     }
-                    if let Expression::Name(n) = expr { 
-                        let ptr = variables.array().iter().find(|x| x.0 == *n)
-                            .ok_or(IRerror::VarNameNotFound { name: arena.alloc_slice(n) })?;
-                        let RegisterType::Ptr(ptr_type) = ptr.2 else  
-                            { return Err(IRerror::UnaryOperatorType { operator: ASTunaryOperator::Dereference, found: ptr.2 }); };
+                    let expr_res = lower_expression(&expr, arena, stack_size, instructions, variables, functions, structs, unions)?;
+                    
+                    let Some((ptr_offset, ptr_reg)) = expr_res else { panic!(); };
 
-                        if *ptr_type != value_type {
-                            panic!();
-                        }
-                        instructions.push(Instruction::Store { size: value_type.size(), source: value_offset, address: ptr.1 });
+                    let RegisterType::Ptr(destination_reg) = ptr_reg else { panic!(); };
+
+                    if *destination_reg != value_type {
+                        panic!();
                     }
-                    else { 
-                        return Err(IRerror::LeftsideDerefNotVar);
+                    if destination_reg.is_primitive() {
+                        instructions.push(Instruction::Store { size: value_type.size(), source: value_offset, address: ptr_offset });
+                    }
+                    else {
+                        memcpy_store(instructions, stack_size, ptr_offset, value_offset, destination_reg.byte_offset(arena, structs, unions)? as u32);
                     }
                 }
                 else if let Expression::Field { expr, field } = d {
@@ -1315,8 +1328,8 @@ impl<'b> RegisterType<'b> {
             RegisterType::F64 => Size::S64,
             RegisterType::Bool => Size::S8,
             RegisterType::Ptr(_) => Size::S64,
-            RegisterType::Struct(_) => todo!(),
-            RegisterType::Union(_) => todo!(),
+            RegisterType::Struct(_) => panic!(),
+            RegisterType::Union(_) => panic!(),
         }
     }
     fn byte_offset<'d>(&self, arena: &'d Arena, structs: &HashMap<Box<[u8]>, Struct>, unions: &HashMap<Box<[u8]>, Union>) -> Result<usize, IRerror<'d>> {
@@ -1527,6 +1540,50 @@ fn memcpy_load(instructions: &mut VecArena<Instruction>, stack_size: &mut u32, a
     }
     while remain >= 1 {
         instructions.push(Instruction::Load { size: Size::S64, destination: destination -(size - remain), address: ptr_offset });
+        instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: ptr_offset, left: ptr_offset, right: element_size_offset });
+        remain -= 1;
+    }
+}
+fn memcpy_store(instructions: &mut VecArena<Instruction>, stack_size: &mut u32, address: u32, source: u32, size: u32) {
+    let mut remain = size;
+    stack_push(stack_size, Size::S64);
+    instructions.push(Instruction::Move { source: address, destination: *stack_size, size: Size::S64 });
+    let ptr_offset = *stack_size;
+    stack_push(stack_size, Size::S64);
+    let element_size_offset = *stack_size;
+    
+    if remain >= 8 {
+        instructions.push(Instruction::Immediate { destination: element_size_offset, value: 8, size: Size::S64 });
+    }
+    while remain >= 8 {
+        instructions.push(Instruction::Store { size: Size::S64, source: source -(size - remain), address: ptr_offset });
+        instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: ptr_offset, left: ptr_offset, right: element_size_offset });
+        remain -= 8;
+    }
+
+    if remain >= 4 {
+        instructions.push(Instruction::Immediate { destination: element_size_offset, value: 4, size: Size::S64 });
+    }
+    while remain >= 4 {
+        instructions.push(Instruction::Store { size: Size::S64, source: source -(size - remain), address: ptr_offset });
+        instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: ptr_offset, left: ptr_offset, right: element_size_offset });
+        remain -= 4;
+    }
+
+    if remain >= 2 {
+        instructions.push(Instruction::Immediate { destination: element_size_offset, value: 2, size: Size::S64 });
+    }
+    while remain >= 2 {
+        instructions.push(Instruction::Store { size: Size::S64, source: source -(size - remain), address: ptr_offset });
+        instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: ptr_offset, left: ptr_offset, right: element_size_offset });
+        remain -= 2;
+    }
+
+    if remain >= 1 {
+        instructions.push(Instruction::Immediate { destination: element_size_offset, value: 1, size: Size::S64 });
+    }
+    while remain >= 1 {
+        instructions.push(Instruction::Store { size: Size::S64, source: source -(size - remain), address: ptr_offset });
         instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: ptr_offset, left: ptr_offset, right: element_size_offset });
         remain -= 1;
     }
