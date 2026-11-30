@@ -189,7 +189,6 @@ fn ir_error(error: IRerror) -> String {
         IRerror::DeclarationDestinationType { expected, found } => 
             format!("Type of value in declaration must be the same as the variable!\nExpected: {}, Found: {}", expected.to_string(), found.to_string()),
         IRerror::LeftsideOpNotDeref => format!("The only operator allowed on the left side of assignment is Dereference!"),
-        IRerror::LeftsideDerefNotVar => format!("Only variables can be dereferenced on the left side of an assignment!"),
         IRerror::LeftsideInvalidExpr => format!("Left side of assgnment statement is invalid!"),
         IRerror::VarNameNotFound { name } => format!("Use of unknown variable! Name: {}", String::from_utf8_lossy(name)),
         IRerror::FunctionNotFound { name } => format!("Use of unknown function! Name: {}", String::from_utf8_lossy(name)),

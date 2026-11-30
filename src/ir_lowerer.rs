@@ -261,7 +261,6 @@ pub enum IRerror<'a> {
         found: RegisterType<'a>,
     },
     LeftsideOpNotDeref,
-    LeftsideDerefNotVar,
     LeftsideInvalidExpr,
     VarNameNotFound{
         name: &'a [u8],
@@ -838,7 +837,22 @@ fn lower_expression<'a, 'b, 'c>(
             let (value_offset, value_reg) = 
                 lower_expression(expr, arena, stack_size, instructions, variables, functions, structs, unions)?
                 .ok_or(IRerror::EmptyType)?;
-                
+
+            if value_reg.is_ptr() {
+                let RegisterType::Ptr(struct_reg) = value_reg else { panic!() };
+                let (field_byte_offset, field_reg) = struct_reg.field_offset(arena, structs, unions, field)?; 
+                let field_size = field_reg.byte_offset(arena, structs, unions)? as u32;
+
+                stack_push(stack_size, Size::S64);
+                instructions.push(Instruction::Immediate { destination: *stack_size, value: field_byte_offset as u64, size: Size::S64 });
+                instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: *stack_size, left: value_offset, right: *stack_size });
+                let field_ptr_offset = *stack_size;
+
+                stack_push_struct(stack_size, field_size, field_reg.align(arena, structs, unions)? as u32);
+                let dest_offset = *stack_size;
+                memcpy_load(instructions, stack_size, field_ptr_offset, dest_offset, field_size);
+                return Ok(Some((dest_offset, field_reg)));
+            }
             let (field_offset, field_reg) = value_reg.field_offset(arena, structs, unions, field)?;
             let field_size = field_reg.byte_offset(arena, structs, unions)? as u32; 
             stack_push_struct(stack_size, field_size, field_reg.align(arena, structs, unions)? as u32);
@@ -952,6 +966,37 @@ fn lower_statement<'b, 'c>(
                     }
                     else {
                         memcpy_store(instructions, stack_size, ptr_offset, value_offset, destination_reg.byte_offset(arena, structs, unions)? as u32);
+                    }
+                }
+                else if let Expression::BinaryOperator { operator, left, right } = d {
+                    if *operator != ASTbinaryOperator::Index {
+                        panic!();
+                    }
+                    let ptr_e = lower_expression(&left, arena, stack_size, instructions, variables, functions, structs, unions)?;
+                    let index_e = lower_expression(&right, arena, stack_size, instructions, variables, functions, structs, unions)?;
+                    let Some((ptr_offset, ptr_reg)) = ptr_e else { panic!(); };
+                    let Some((index_offset, index_reg)) = index_e else { panic!(); };
+
+                    let RegisterType::Ptr(destination_reg) = ptr_reg else { panic!(); };
+
+                    if *destination_reg != value_type {
+                        panic!();
+                    }
+                    if !index_reg.is_int() || index_reg.size() != Size::S64 {
+                        panic!();
+                    }
+
+                    stack_push(stack_size, Size::S64);
+                    instructions.push(Instruction::Immediate { destination: *stack_size, value: destination_reg.byte_offset(arena, structs, unions)? as u64, size: Size::S64 });
+                    instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Mul, destination: *stack_size, left: *stack_size, right: index_offset });
+                    instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: *stack_size, left: ptr_offset, right: *stack_size });
+                    let destination_ptr_offset = *stack_size;
+
+                    if destination_reg.is_primitive() {
+                        instructions.push(Instruction::Store { size: value_type.size(), source: value_offset, address: destination_ptr_offset });
+                    }
+                    else {
+                        memcpy_store(instructions, stack_size, destination_ptr_offset, value_offset, destination_reg.byte_offset(arena, structs, unions)? as u32);
                     }
                 }
                 else if let Expression::Field { expr, field } = d {
@@ -1446,6 +1491,9 @@ impl<'b> RegisterType<'b> {
     }
     fn is_union(&self) -> bool {
         matches!(self, RegisterType::Union(_))
+    }
+    fn is_struct(&self) -> bool {
+        matches!(self, RegisterType::Struct(_))
     }
     fn is_ptr(&self) -> bool {
         matches!(self, RegisterType::Ptr(_))
