@@ -112,7 +112,6 @@ fn parse_error(error: ParseError) -> String {
         ParseError::ExpectedIdentifier { found, line } => format!("Expected idendifier, found: \"{found}\"!\nLine:{line}"),
         ParseError::ExpectedOperator { found, line } => format!("Expected operator, found: {found}!\nLine: {line}"),
         ParseError::UnclosedBrackets { line } => format!("Unclosed brackets!\nLine: {line}"),
-        ParseError::UnOpenedBrackets { line } => format!("Unopened brackets!\nLine: {line}"),
         ParseError::ExpectedConstValue { line } => format!("Expected Const value!\nLine: {line}"),
         ParseError::ExpectedNumberLiteral { line } => format!("Expected number literal!\nLine: {line}"),
     }
@@ -170,8 +169,6 @@ fn ir_error(error: IRerror) -> String {
                 ASTunaryOperator::Dereference => format!("Unary Dereference operator can be used only with pointer Types!\nFound: {}", found.to_string()),
             }
         },
-        IRerror::AssignmentType { expr, destination } => 
-            format!("Assignment value must have the same type as the destination!\nValue Type: {}, Destination type: {}", expr.to_string(), destination.to_string()),
         IRerror::EmptyType => format!("Function call returns empty type, when value was expected"),
         IRerror::ReturnType { expected, found } => 
             format!("Return statement value has the wrong type!\nExpected: {}, Found: {}", opt_reg_str(expected), opt_reg_str(found)),
@@ -189,7 +186,6 @@ fn ir_error(error: IRerror) -> String {
         IRerror::DeclarationDestinationType { expected, found } => 
             format!("Type of value in declaration must be the same as the variable!\nExpected: {}, Found: {}", expected.to_string(), found.to_string()),
         IRerror::LeftsideOpNotDeref => format!("The only operator allowed on the left side of assignment is Dereference!"),
-        IRerror::LeftsideInvalidExpr => format!("Left side of assgnment statement is invalid!"),
         IRerror::VarNameNotFound { name } => format!("Use of unknown variable! Name: {}", String::from_utf8_lossy(name)),
         IRerror::FunctionNotFound { name } => format!("Use of unknown function! Name: {}", String::from_utf8_lossy(name)),
         IRerror::InvalidType { typ } => format!("Found invalid Type! Type: {}", String::from_utf8_lossy(typ)),

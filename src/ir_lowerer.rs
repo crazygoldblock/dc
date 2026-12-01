@@ -55,8 +55,7 @@ pub enum Instruction<'b> {
     Call(&'b ( 
         &'b [u8],
         &'b [u32],
-        u32,
-        Size),
+        Option<(u32, Size)>),
     ),
     Return{
         value: Option<(u32, Size)>,
@@ -223,10 +222,6 @@ pub enum IRerror<'a> {
         operator: ASTunaryOperator,
         found: RegisterType<'a>,
     },
-    AssignmentType{
-        expr: RegisterType<'a>,
-        destination: RegisterType<'a>,
-    },
     EmptyType,
     ReturnType{
         expected: Option<RegisterType<'a>>,
@@ -261,7 +256,6 @@ pub enum IRerror<'a> {
         found: RegisterType<'a>,
     },
     LeftsideOpNotDeref,
-    LeftsideInvalidExpr,
     VarNameNotFound{
         name: &'a [u8],
     },
@@ -820,18 +814,23 @@ fn lower_expression<'a, 'b, 'c>(
                     return Err(IRerror::ParameterType { expected: this_type, found: expression_type });
                 }  
             }
+
+            let ret = if let Some(ret_type) = function.return_type.clone() {
+                let ret_reg = type_to_register(&ret_type, arena, structs, unions)?;
+                if !ret_reg.is_primitive() {
+                    panic!();
+                }
+                stack_push(stack_size, ret_reg.size());
+                Some((*stack_size, ret_reg.size(), ret_reg))
+            }
+            else { None };
             
-            stack_push(stack_size, Size::S64); // TODO: should this be 64?
             instructions.push(Instruction::Call ( 
                 arena.alloc((arena.alloc_slice(name) as &[u8], 
                 register_paratemers as &[u32],  
-                *stack_size,
-                Size::S64,
+                ret.map(|x| (x.0, x.1))
             ))));
-            return match function.return_type.clone() {
-                Some(ret_type) => Ok(Some((*stack_size, type_to_register(&ret_type, arena, structs, unions)?))),
-                None => Ok(None),
-            };
+            return Ok(ret.map(|x| (x.0, x.2)));
         },
         Expression::Field { expr, field } => {
             let (value_offset, value_reg) = 
@@ -888,13 +887,12 @@ fn lower_expression<'a, 'b, 'c>(
                 RegisterType::Struct(arena.alloc_slice(s.name))
             }
             else if let Some(u) = unions.get(*name) {
+                if fields.len() > 1 {
+                    panic!();
+                }
                 RegisterType::Union(arena.alloc_slice(u.name))
             }
             else { panic!(); };
-
-            if reg.is_union() && fields.len() > 1 {
-                panic!();
-            }
 
             let size = reg.byte_offset(arena, structs, unions)?;
             let align = reg.align(arena, structs, unions)?;
@@ -939,16 +937,8 @@ fn lower_statement<'b, 'c>(
             
             if let Some(d) = destination {
                 let (value_offset, value_type) = value.ok_or(IRerror::EmptyType)?;
-                if let Expression::Name(n) = d {
-                    let (_, dest_offset, dest_type) = variables.array().iter().find(|x| &x.0 == n)
-                        .ok_or(IRerror::VarNameNotFound { name: arena.alloc_slice(n) })?;
-
-                    if *dest_type != value_type {
-                        return Err(IRerror::AssignmentType { expr: value_type, destination: *dest_type });
-                    }
-                    memcpy_stack(instructions, value_offset, *dest_offset, value_type.byte_offset(arena, structs, unions)? as u32);
-                }
-                else if let Expression::UnaryOperator { operator, expr } = d {
+                
+                if let Expression::UnaryOperator { operator, expr } = d {
                     if *operator != ASTunaryOperator::Dereference {
                         return Err(IRerror::LeftsideOpNotDeref);
                     }
@@ -999,27 +989,54 @@ fn lower_statement<'b, 'c>(
                         memcpy_store(instructions, stack_size, destination_ptr_offset, value_offset, destination_reg.byte_offset(arena, structs, unions)? as u32);
                     }
                 }
-                else if let Expression::Field { expr, field } = d {
-                    let Expression::Name(var_name) = expr else { panic!() };
+                else {
+                    let mut expr = d;
+                    let mut fields_rec = arena.vec_capacity(4);
 
-                    let (_, var_offset, var_reg) = variables.array().iter().find(|x| x.0 == *var_name).unwrap();
+                    while let Expression::Field { expr: expr_inner, field: field_inner } = expr {
+                        fields_rec.push(field_inner);
+                        expr = expr_inner;
+                    }
+
+                    if let Expression::Name(n) = expr {
+                        let (_, n_offset, n_reg) = variables.array().iter().find(|x| x.0 == *n).unwrap();
+                        let mut field_offset = 0;
+                        let mut reg = *n_reg;
+                        for f in fields_rec.array().iter().rev() {
+                            let a = reg.field_offset(arena, structs, unions, f)?;
+                            field_offset += a.0;
+                            reg = a.1;
+                        }
+                        if reg != value_type {
+                            panic!();
+                        }
+                        memcpy_stack(instructions, value_offset, n_offset + field_offset, value_type.byte_offset(arena, structs, unions)? as u32);
+                        return Ok(());
+                    }
+
+                    let res = lower_expression(expr, arena, stack_size, instructions, variables, functions, structs, unions)?;
+                    let Some((res_offset, res_reg)) = res else { return Err(IRerror::EmptyType) };
                         
-                    let RegisterType::Ptr(reg) = var_reg else { panic!() }; 
-
-                    let (field_offset, field_reg) = reg.field_offset(arena, structs, unions, field)?;
-                    
-                    if field_reg != value_type {
+                    let RegisterType::Ptr(reg_inner) = res_reg else { panic!() };
+                        
+                    let mut field_offset = 0;
+                    let mut reg = *reg_inner;
+                    for f in fields_rec.array().iter().rev() {
+                        let a = res_reg.field_offset(arena, structs, unions, f)?;
+                        field_offset += a.0;
+                        reg = a.1;
+                    }
+                    if reg != value_type {
                         panic!();
                     }
                     stack_push(stack_size, Size::S64);
                     instructions.push(Instruction::Immediate { destination: *stack_size, value: field_offset as u64, size: Size::S64 });
-                    instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: *stack_size, left: *var_offset, right: *stack_size });
+                    instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: *stack_size, left: res_offset, right: *stack_size });
+                    let ptr_field = *stack_size;
+                    memcpy_store(instructions, stack_size, ptr_field, value_offset, reg_inner.byte_offset(arena, structs, unions)? as u32);
                     instructions.push(Instruction::Store { size: value_type.size(), source: value_offset, address: *stack_size });
                     return Ok(());
                 }
-                else { 
-                    return Err(IRerror::LeftsideInvalidExpr);
-                }  
             }
         },
         Statement::Return { value } => {
@@ -1488,12 +1505,6 @@ impl<'b> RegisterType<'b> {
     }
     fn is_primitive(&self) -> bool {
         self.is_int() || self.is_float() || *self == RegisterType::Bool || self.is_ptr()
-    }
-    fn is_union(&self) -> bool {
-        matches!(self, RegisterType::Union(_))
-    }
-    fn is_struct(&self) -> bool {
-        matches!(self, RegisterType::Struct(_))
     }
     fn is_ptr(&self) -> bool {
         matches!(self, RegisterType::Ptr(_))

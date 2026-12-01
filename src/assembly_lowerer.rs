@@ -634,7 +634,7 @@ pub fn lower_function<'b>(
                     }
                     else { panic!(); }
                 },
-                Instruction::Call((name, parameters, ret, ret_size)) => {
+                Instruction::Call((name, parameters, ret)) => {
                     // push rbp
                     instructions.push(0x55);
 
@@ -657,7 +657,9 @@ pub fn lower_function<'b>(
                     // pop rbp
                     instructions.push(0x5D);
 
-                    store(instructions, *ret, Register::Rax, *ret_size);
+                    if let Some((ret_offset, ret_size)) = ret {
+                        store(instructions, *ret_offset, Register::Rax, *ret_size);
+                    }
                 },
                 Instruction::Return { value } => {
                     if let Some(value) = value {

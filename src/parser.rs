@@ -169,7 +169,6 @@ pub struct GlobalVariable<'b> {
     value: Option<Expression<'b>>,
 }
 #[derive(Debug)]
-#[allow(unused)]
 pub enum ParseError<'a> {
     EndOfFile,
     UnexpectedEndOfFile{
@@ -194,9 +193,6 @@ pub enum ParseError<'a> {
         line: &'a str,
     },
     UnclosedBrackets{
-        line: &'a str,
-    },
-    UnOpenedBrackets{
         line: &'a str,
     },
     ExpectedConstValue{
