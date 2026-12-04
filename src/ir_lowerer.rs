@@ -638,10 +638,9 @@ fn lower_expression<'a, 'b, 'c>(
             return Ok(Some((*stack_size, op.1)));
         },
         Expression::UnaryOperator { operator, expr } => {
-            let (offset, typ) = lower_expression(expr, arena, stack_size, instructions, variables, functions, structs, unions)?.ok_or(IRerror::EmptyType)?;
-
             match operator {
                 ASTunaryOperator::Sub => {
+                    let (offset, typ) = lower_expression(expr, arena, stack_size, instructions, variables, functions, structs, unions)?.ok_or(IRerror::EmptyType)?;
                     if !typ.is_int() && !typ.is_float() {
                         return Err(IRerror::UnaryOperatorType { operator: ASTunaryOperator::Sub, found: typ });
                     } 
@@ -664,6 +663,7 @@ fn lower_expression<'a, 'b, 'c>(
                     return Ok(Some((*stack_size, typ)));
                 },
                 ASTunaryOperator::Not => {
+                    let (offset, typ) = lower_expression(expr, arena, stack_size, instructions, variables, functions, structs, unions)?.ok_or(IRerror::EmptyType)?;
                     if !typ.is_int() {
                         return Err(IRerror::UnaryOperatorType { operator: ASTunaryOperator::Not, found: typ });
                     } 
@@ -680,6 +680,7 @@ fn lower_expression<'a, 'b, 'c>(
                     return Ok(Some((*stack_size, typ)));
                 },
                 ASTunaryOperator::Invert => {
+                    let (offset, typ) = lower_expression(expr, arena, stack_size, instructions, variables, functions, structs, unions)?.ok_or(IRerror::EmptyType)?;
                     if typ != RegisterType::Bool {
                         return Err(IRerror::UnaryOperatorType { operator: ASTunaryOperator::Invert, found: typ });
                     } 
@@ -695,6 +696,7 @@ fn lower_expression<'a, 'b, 'c>(
                     return Ok(Some((*stack_size, typ)));
                 },
                 ASTunaryOperator::Dereference => {
+                    let (offset, typ) = lower_expression(expr, arena, stack_size, instructions, variables, functions, structs, unions)?.ok_or(IRerror::EmptyType)?;
                     if let RegisterType::Ptr(prim) = typ {
                         let size = prim.byte_offset(arena, structs, unions)? as u32;
                         stack_push_struct(stack_size, size, prim.align(arena, structs, unions)? as u32);
@@ -713,10 +715,45 @@ fn lower_expression<'a, 'b, 'c>(
                     }
                 },
                 ASTunaryOperator::Address => {
-                    let typ = RegisterType::Ptr(arena.alloc(typ));
-                    stack_push(stack_size, Size::S64);
-                    instructions.push(Instruction::AddrOf { source: offset, destination: *stack_size });
-                    return Ok(Some((*stack_size, typ)));
+                    let mut expr = expr;
+                    let mut fields_rec = arena.vec_capacity(4);
+
+                    while let Expression::Field { expr: expr_inner, field: field_inner } = expr {
+                        fields_rec.push(*field_inner);
+                        expr = expr_inner;
+                    }
+
+                    if let Expression::Name(n) = expr {
+                        let (_, n_offset, n_reg) = variables.array().iter().find(|x| x.0 == *n).unwrap();
+                        if !n_reg.is_ptr() || fields_rec.len() == 0 {
+                            let (field_offset, field_reg) = fields_offset(*n_reg, fields_rec.array(), arena, structs, unions)?;
+                            stack_push(stack_size, Size::S64);
+                            instructions.push(Instruction::AddrOf { source: *n_offset + field_offset as u32, destination: *stack_size });
+                            let typ = RegisterType::Ptr(arena.alloc(field_reg));
+                            return Ok(Some((*stack_size, typ)));
+                        }
+                    }
+
+                    let index = if let Expression::BinaryOperator { operator, left, right } = expr {
+                        if *operator != ASTbinaryOperator::Index { panic!(); }
+                        let index = lower_expression(*right, arena, stack_size, instructions, variables, functions, structs, unions)?;
+                        let Some((index_offset, index_reg)) = index else { panic!() };
+                        
+                        if !index_reg.is_int() || index_reg.size() != Size::S64 { panic!(); }
+                        expr = left;
+                        Some(index_offset)
+                    } else { None };
+                    
+                    let res = lower_expression(expr, arena, stack_size, instructions, variables, functions, structs, unions)?;
+                    let Some((res_offset, res_reg)) = res else { return Err(IRerror::EmptyType) };
+                    let RegisterType::Ptr(inner_reg) = res_reg else { panic!(); };
+                        
+                    let (field_offset, field_reg) = fields_offset(*inner_reg, fields_rec.array(), arena, structs, unions)?;
+                    let element_size = inner_reg.byte_offset(arena, structs, unions)?;
+
+                    let ptr_offset = get_element_ptr(instructions, stack_size, res_offset, index.map(|x| (x, element_size)), field_offset);
+                    let typ = RegisterType::Ptr(arena.alloc(field_reg));
+                    return Ok(Some((ptr_offset, typ)));
                 },
             };
         },
@@ -963,17 +1000,21 @@ fn lower_statement<'b, 'c>(
                         let (_, n_offset, n_reg) = variables.array().iter().find(|x| x.0 == *n).unwrap();
                         if !n_reg.is_ptr() || fields_rec.len() == 0 {
                             let (field_offset, field_reg) = fields_offset(*n_reg, fields_rec.array(), arena, structs, unions)?;
-                            if field_offset != 0 {
-                                panic!("WHAT");
-                            }
-                            if field_reg != *n_reg {
-                                panic!();
-                            }
                             if field_reg != value_type { panic!("FIELD: {:?}, VALUE REG: {:?}", field_reg, value_type); }
                             memcpy_stack(instructions, value_offset, *n_offset + field_offset as u32, value_type.byte_offset(arena, structs, unions)? as u32);
                             return Ok(());
                         }
                     }
+
+                    let index = if let Expression::BinaryOperator { operator, left, right } = expr {
+                        if *operator != ASTbinaryOperator::Index { panic!(); }
+                        let index = lower_expression(*right, arena, stack_size, instructions, variables, functions, structs, unions)?;
+                        let Some((index_offset, index_reg)) = index else { panic!() };
+                        
+                        if !index_reg.is_int() || index_reg.size() != Size::S64 { panic!(); }
+                        expr = left;
+                        Some(index_offset)
+                    } else { None };
                     
                     let res = lower_expression(expr, arena, stack_size, instructions, variables, functions, structs, unions)?;
                     let Some((res_offset, res_reg)) = res else { return Err(IRerror::EmptyType) };
@@ -981,9 +1022,10 @@ fn lower_statement<'b, 'c>(
                         
                     let (field_offset, field_reg) = fields_offset(*inner_reg, fields_rec.array(), arena, structs, unions)?;
                     let store_size = field_reg.byte_offset(arena, structs, unions)?;
+                    let element_size = inner_reg.byte_offset(arena, structs, unions)?;
                     if field_reg != value_type { panic!("FIELD: {:?}, VALUE REG: {:?}", field_reg, value_type); }
 
-                    let ptr_offset = get_element_ptr(instructions, stack_size, res_offset, None, field_offset);
+                    let ptr_offset = get_element_ptr(instructions, stack_size, res_offset, index.map(|x | (x, element_size)), field_offset);
                     memcpy_store(instructions, stack_size, ptr_offset, value_offset, store_size);
                 }
             }
@@ -1509,6 +1551,16 @@ fn memcpy_stack(instructions: &mut VecArena<Instruction>, source: u32, destinati
     }
 }
 fn memcpy_load(instructions: &mut VecArena<Instruction>, stack_size: &mut u32, address: u32, destination: u32, size: u32) {
+    if [1,2,4,8].contains(&size) {
+        match size {
+            1 => instructions.push(Instruction::Load { size: Size::S8, destination, address }),
+            2 => instructions.push(Instruction::Load { size: Size::S16, destination, address }),
+            4 => instructions.push(Instruction::Load { size: Size::S32, destination, address }),
+            8 => instructions.push(Instruction::Load { size: Size::S64, destination, address }),
+            _ => {},
+        }
+        return;
+    }
     let mut remain = size;
     stack_push(stack_size, Size::S64);
     instructions.push(Instruction::Move { source: address, destination: *stack_size, size: Size::S64 });
