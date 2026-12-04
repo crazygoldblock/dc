@@ -483,7 +483,6 @@ fn lower_expression<'a, 'b, 'c>(
                     (IRbinaryOperator::Or, left_type, size)
                 },
                 ASTbinaryOperator::Shl => {
-                    // TODO: out of bounds shift
                     if !right_type.is_unsigned() || !left_type.is_int() {
                         return Err(IRerror::BinaryOperationType { operator: ASTbinaryOperator::Shl, left: left_type, right: right_type });
                     }
@@ -491,7 +490,6 @@ fn lower_expression<'a, 'b, 'c>(
                     (IRbinaryOperator::Shl, left_type, size)
                 },
                 ASTbinaryOperator::Shr => {
-                    // TODO: out of bounds shift
                     if !right_type.is_unsigned() || !left_type.is_int() {
                         return Err(IRerror::BinaryOperationType { operator: ASTbinaryOperator::Shl, left: left_type, right: right_type });
                     }
@@ -1311,7 +1309,75 @@ fn lower_statement<'b, 'c>(
 
             blocks.push(Block { instructions: arena.vec_capacity(16) });
         },
-        Statement::Switch { value: _, arms: _, default: _ } => todo!(),
+        Statement::Switch { value, arms, default } => {
+            let instructions = &mut blocks.last_mut().expect("blocks have len of atleast 1").instructions;
+            let value = lower_expression(value, arena, stack_size, instructions, variables, functions, structs, unions)?;
+            let Some(value) = value else { panic!() };
+
+            if !value.1.is_primitive() { panic!() }
+
+            let jumps_block_index = blocks.len();
+            let mut jumps = arena.vec_capacity(8);
+
+            for arm in *arms {
+                let condition = lower_expression(&arm.0, arena, stack_size, instructions, variables, functions, structs, unions)?;
+                let Some(condition) = condition else { panic!() };
+
+                if condition.1 != value.1 { panic!() }
+
+                stack_push(stack_size, Size::S8);
+                instructions.push(Instruction::BinaryOperation { size: value.1.size(), operation: IRbinaryOperator::Eq, destination: *stack_size, left: value.0, right: condition.0 });
+
+                instructions.push(Instruction::Branch { condition: *stack_size, label: i32::MIN });
+                jumps.push(instructions.len());
+            }
+            instructions.push(Instruction::Jump { label: i32::MIN });
+            let default_jump = instructions.len();
+
+            let mut labels = arena.vec_capacity(8);
+
+            let breaks_len = breaks.len();
+            let var_len = variables.len();
+
+            for arm in *arms {
+                blocks.push(Block { instructions: arena.vec_capacity(16) });
+                labels.push(blocks.len()-1);
+                for s in arm.1 {
+                    lower_statement(s, arena, stack_size, blocks, variables, return_type, last_loop_start, functions, breaks, structs, unions)?;
+                }
+                while variables.len() > var_len {
+                    variables.pop();
+                }
+            }
+            let default_label = if let Some(default) = default {
+                blocks.push(Block { instructions: arena.vec_capacity(16) });
+                for s in *default {
+                    lower_statement(s, arena, stack_size, blocks, variables, return_type, last_loop_start, functions, breaks, structs, unions)?;
+                }
+                while variables.len() > var_len {
+                    variables.pop();
+                }
+                Some(blocks.len())
+            } else { None };
+
+            blocks.push(Block { instructions: arena.vec_capacity(16) });
+            let last_block = blocks.len()-1;
+            
+            let jumps_block = blocks.get_mut(jumps_block_index).unwrap();
+            for (i, j) in jumps.array().iter().enumerate() {
+                *jumps_block.instructions.get_mut(*j).unwrap() = Instruction::Branch { condition: *stack_size, label: labels.array()[i] as i32 };
+            }
+            *jumps_block.instructions.get_mut(default_jump).unwrap() = Instruction::Jump { label: default_label.unwrap_or(last_block) as i32 };
+
+            for (block_index, instruction_index) in &breaks.array()[breaks_len..] {
+                *blocks.get_mut(*block_index).expect("saved index").instructions.get_mut(*instruction_index).expect("saved index") 
+                    = Instruction::Jump { label: last_block as i32 };
+            }
+
+            while breaks.len() > breaks_len {
+                breaks.pop();
+            }
+        },
     }
     return Ok(());
 }
