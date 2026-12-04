@@ -76,19 +76,21 @@ fn end_to_end_test() {
     use std::fs::write;
 
     fn run_executable(source_name: &str, args: &[&str], expected: &str) {
-        match compile(&format!("./executable_test/{}.dl", source_name)) {
-            Ok(c) => {
-                let output_path = format!("./executable_test/{}.exe", source_name);
-                write(output_path, c).unwrap();
+        let input_path = format!("./executable_test/{}.dl", source_name);
+        let output_path = format!("./executable_test/{}.exe", source_name);
 
-                let output = Command::new(format!("./executable_test/{}.exe", source_name)).args(args).output().unwrap();
+        match compile(&input_path) {
+            Ok(c) => {
+                write(&output_path, c).unwrap();
+
+                let output = Command::new(&output_path).args(args).output().unwrap();
 
                 if output.status.code().unwrap_or(1) != 0 {
-                    panic!("RUNTIME ERROR: {}", String::from_utf8_lossy(&output.stdout).into_owned() + "\n" + &String::from_utf8_lossy(&output.stderr).into_owned());
+                    panic!("RUNTIME ERROR! Path: {input_path}, Error: {}", String::from_utf8_lossy(&output.stdout).into_owned() + "\n" + &String::from_utf8_lossy(&output.stderr).into_owned());
                 }
-                assert_eq!(String::from_utf8_lossy(&output.stdout).into_owned(), expected, "Path: {}", format!("./executable_test/{}.dl", source_name));
+                assert_eq!(String::from_utf8_lossy(&output.stdout).into_owned(), expected, "Path: {}", &input_path);
             },
-            Err(e) => panic!("COMPILE ERROR! Path: {}, Error: {e}", format!("./executable_test/{}.dl", source_name)),
+            Err(e) => panic!("COMPILE ERROR! Path: {}, Error: {e}", input_path),
         }
     }
 

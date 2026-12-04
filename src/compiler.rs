@@ -8,7 +8,7 @@ use crate::arena::Arena;
 use crate::lexer::Lexer;
 use crate::parser::{parse_file, ASTunaryOperator, ASTbinaryOperator, Fragment, Type, ParseError, ASTfunction};
 
-// switch, addrof operator, assignment destination, file includes, symbol visiblity, global variables, windows ABI, linking, multithreading, std library
+// switch, addrof operator, file includes, symbol visiblity, global variables, windows ABI, linking, multithreading, std library
 // more tests
 
 pub fn compile(input_path: &str) -> Result<Vec<u8>, String> {

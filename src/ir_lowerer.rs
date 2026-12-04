@@ -93,13 +93,13 @@ pub enum Instruction<'b> {
 }
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Size {
-    S8,
-    S16,
-    S32,
-    S64,
+    S8 = 1,
+    S16 = 2,
+    S32 = 4,
+    S64 = 8,
 }
 impl Size {
-    pub fn to_offset(&self) -> u32 {
+    pub fn to_offset(&self) -> u64 {
         match self {
             Size::S8 => 1,
             Size::S16 => 2,
@@ -943,99 +943,48 @@ fn lower_statement<'b, 'c>(
                         return Err(IRerror::LeftsideOpNotDeref);
                     }
                     let expr_res = lower_expression(&expr, arena, stack_size, instructions, variables, functions, structs, unions)?;
-                    
                     let Some((ptr_offset, ptr_reg)) = expr_res else { panic!(); };
 
                     let RegisterType::Ptr(destination_reg) = ptr_reg else { panic!(); };
+                    if *destination_reg != value_type { panic!(); }
 
-                    if *destination_reg != value_type {
-                        panic!();
-                    }
-                    if destination_reg.is_primitive() {
-                        instructions.push(Instruction::Store { size: value_type.size(), source: value_offset, address: ptr_offset });
-                    }
-                    else {
-                        memcpy_store(instructions, stack_size, ptr_offset, value_offset, destination_reg.byte_offset(arena, structs, unions)? as u32);
-                    }
-                }
-                else if let Expression::BinaryOperator { operator, left, right } = d {
-                    if *operator != ASTbinaryOperator::Index {
-                        panic!();
-                    }
-                    let ptr_e = lower_expression(&left, arena, stack_size, instructions, variables, functions, structs, unions)?;
-                    let index_e = lower_expression(&right, arena, stack_size, instructions, variables, functions, structs, unions)?;
-                    let Some((ptr_offset, ptr_reg)) = ptr_e else { panic!(); };
-                    let Some((index_offset, index_reg)) = index_e else { panic!(); };
-
-                    let RegisterType::Ptr(destination_reg) = ptr_reg else { panic!(); };
-
-                    if *destination_reg != value_type {
-                        panic!();
-                    }
-                    if !index_reg.is_int() || index_reg.size() != Size::S64 {
-                        panic!();
-                    }
-
-                    stack_push(stack_size, Size::S64);
-                    instructions.push(Instruction::Immediate { destination: *stack_size, value: destination_reg.byte_offset(arena, structs, unions)? as u64, size: Size::S64 });
-                    instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Mul, destination: *stack_size, left: *stack_size, right: index_offset });
-                    instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: *stack_size, left: ptr_offset, right: *stack_size });
-                    let destination_ptr_offset = *stack_size;
-
-                    if destination_reg.is_primitive() {
-                        instructions.push(Instruction::Store { size: value_type.size(), source: value_offset, address: destination_ptr_offset });
-                    }
-                    else {
-                        memcpy_store(instructions, stack_size, destination_ptr_offset, value_offset, destination_reg.byte_offset(arena, structs, unions)? as u32);
-                    }
+                    memcpy_store(instructions, stack_size, ptr_offset, value_offset, destination_reg.byte_offset(arena, structs, unions)?);
                 }
                 else {
                     let mut expr = d;
                     let mut fields_rec = arena.vec_capacity(4);
 
                     while let Expression::Field { expr: expr_inner, field: field_inner } = expr {
-                        fields_rec.push(field_inner);
+                        fields_rec.push(*field_inner);
                         expr = expr_inner;
                     }
 
                     if let Expression::Name(n) = expr {
                         let (_, n_offset, n_reg) = variables.array().iter().find(|x| x.0 == *n).unwrap();
-                        let mut field_offset = 0;
-                        let mut reg = *n_reg;
-                        for f in fields_rec.array().iter().rev() {
-                            let a = reg.field_offset(arena, structs, unions, f)?;
-                            field_offset += a.0;
-                            reg = a.1;
+                        if !n_reg.is_ptr() || fields_rec.len() == 0 {
+                            let (field_offset, field_reg) = fields_offset(*n_reg, fields_rec.array(), arena, structs, unions)?;
+                            if field_offset != 0 {
+                                panic!("WHAT");
+                            }
+                            if field_reg != *n_reg {
+                                panic!();
+                            }
+                            if field_reg != value_type { panic!("FIELD: {:?}, VALUE REG: {:?}", field_reg, value_type); }
+                            memcpy_stack(instructions, value_offset, *n_offset + field_offset as u32, value_type.byte_offset(arena, structs, unions)? as u32);
+                            return Ok(());
                         }
-                        if reg != value_type {
-                            panic!();
-                        }
-                        memcpy_stack(instructions, value_offset, n_offset + field_offset, value_type.byte_offset(arena, structs, unions)? as u32);
-                        return Ok(());
                     }
-
+                    
                     let res = lower_expression(expr, arena, stack_size, instructions, variables, functions, structs, unions)?;
                     let Some((res_offset, res_reg)) = res else { return Err(IRerror::EmptyType) };
+                    let RegisterType::Ptr(inner_reg) = res_reg else { panic!(); };
                         
-                    let RegisterType::Ptr(reg_inner) = res_reg else { panic!() };
-                        
-                    let mut field_offset = 0;
-                    let mut reg = *reg_inner;
-                    for f in fields_rec.array().iter().rev() {
-                        let a = res_reg.field_offset(arena, structs, unions, f)?;
-                        field_offset += a.0;
-                        reg = a.1;
-                    }
-                    if reg != value_type {
-                        panic!();
-                    }
-                    stack_push(stack_size, Size::S64);
-                    instructions.push(Instruction::Immediate { destination: *stack_size, value: field_offset as u64, size: Size::S64 });
-                    instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: *stack_size, left: res_offset, right: *stack_size });
-                    let ptr_field = *stack_size;
-                    memcpy_store(instructions, stack_size, ptr_field, value_offset, reg_inner.byte_offset(arena, structs, unions)? as u32);
-                    instructions.push(Instruction::Store { size: value_type.size(), source: value_offset, address: *stack_size });
-                    return Ok(());
+                    let (field_offset, field_reg) = fields_offset(*inner_reg, fields_rec.array(), arena, structs, unions)?;
+                    let store_size = field_reg.byte_offset(arena, structs, unions)?;
+                    if field_reg != value_type { panic!("FIELD: {:?}, VALUE REG: {:?}", field_reg, value_type); }
+
+                    let ptr_offset = get_element_ptr(instructions, stack_size, res_offset, None, field_offset);
+                    memcpy_store(instructions, stack_size, ptr_offset, value_offset, store_size);
                 }
             }
         },
@@ -1394,14 +1343,14 @@ impl<'b> RegisterType<'b> {
             RegisterType::Union(_) => panic!(),
         }
     }
-    fn byte_offset<'d>(&self, arena: &'d Arena, structs: &HashMap<Box<[u8]>, Struct>, unions: &HashMap<Box<[u8]>, Union>) -> Result<usize, IRerror<'d>> {
+    fn byte_offset<'d>(&self, arena: &'d Arena, structs: &HashMap<Box<[u8]>, Struct>, unions: &HashMap<Box<[u8]>, Union>) -> Result<u64, IRerror<'d>> {
         if self.is_primitive() {
-            return Ok(self.size().to_offset() as usize);
+            return Ok(self.size().to_offset());
         }
         if let RegisterType::Struct(s) = self {
             let st = structs.get(*s).unwrap();
 
-            let mut total_size = 0usize;
+            let mut total_size = 0u64;
             for f in st.fields {
                 let reg = type_to_register(&f.0, arena, structs, unions)?;
                 let offset = reg.byte_offset(arena, structs, unions)?;
@@ -1415,7 +1364,7 @@ impl<'b> RegisterType<'b> {
         if let RegisterType::Union(union_name) = self {
             let un = unions.get(*union_name).unwrap();
 
-            let mut max_size = 0usize;
+            let mut max_size = 0u64;
             for f in un.fields {
                 let reg = type_to_register(&f.0, arena, structs, unions)?;
                 let offset = reg.byte_offset(arena, structs, unions)?;
@@ -1425,14 +1374,14 @@ impl<'b> RegisterType<'b> {
         }   
         panic!();
     }
-    fn align<'d>(&self, arena: &'d Arena, structs: &HashMap<Box<[u8]>, Struct>, unions: &HashMap<Box<[u8]>, Union>) -> Result<usize, IRerror<'d>> {
+    fn align<'d>(&self, arena: &'d Arena, structs: &HashMap<Box<[u8]>, Struct>, unions: &HashMap<Box<[u8]>, Union>) -> Result<u64, IRerror<'d>> {
         if self.is_primitive() {
-            return Ok(self.size().to_offset() as usize);
+            return Ok(self.size().to_offset());
         }
         if let RegisterType::Struct(s) = self {
             let st = structs.get(*s).unwrap();
 
-            let mut max_align = 1usize;
+            let mut max_align = 1u64;
             for f in st.fields {
                 let reg = type_to_register(&f.0, arena, structs, unions)?;
                 let align = reg.align(arena, structs, unions)?;
@@ -1443,7 +1392,7 @@ impl<'b> RegisterType<'b> {
         if let RegisterType::Union(u) = self {
             let un = unions.get(*u).unwrap();
 
-            let mut max_align = 1usize;
+            let mut max_align = 1u64;
             for f in un.fields {
                 let reg = type_to_register(&f.0, arena, structs, unions)?;
                 let align = reg.align(arena, structs, unions)?;
@@ -1529,8 +1478,8 @@ impl<'b> RegisterType<'b> {
     }
 }
 fn stack_push(stack_size: &mut u32, size: Size) {
-    *stack_size += size.to_offset();
-    *stack_size = stack_size.next_multiple_of(size.to_offset());
+    *stack_size += size.to_offset() as u32;
+    *stack_size = stack_size.next_multiple_of(size.to_offset() as u32);
 }
 fn stack_push_array(stack_size: &mut u32, size: u32, len: u32, align: u32) {
     *stack_size += size * len;
@@ -1567,83 +1516,89 @@ fn memcpy_load(instructions: &mut VecArena<Instruction>, stack_size: &mut u32, a
     stack_push(stack_size, Size::S64);
     let element_size_offset = *stack_size;
     
-    if remain >= 8 {
-        instructions.push(Instruction::Immediate { destination: element_size_offset, value: 8, size: Size::S64 });
+    fn load_chunk(instructions: &mut VecArena<Instruction>, size: Size, remain: &mut u32, element_size_offset: u32, destination: u32, ptr_offset: u32) {
+        if *remain >= size.to_offset() as u32 {
+            instructions.push(Instruction::Immediate { destination: element_size_offset, value: size.to_offset(), size: Size::S64 });
+        }
+        while *remain >= size.to_offset() as u32 {
+            instructions.push(Instruction::Load { size: size, destination: destination -(size.to_offset() as u32 - *remain), address: ptr_offset });
+            instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: ptr_offset, left: ptr_offset, right: element_size_offset });
+            *remain -= size.to_offset() as u32;
+        }
     }
-    while remain >= 8 {
-        instructions.push(Instruction::Load { size: Size::S64, destination: destination -(size - remain), address: ptr_offset });
-        instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: ptr_offset, left: ptr_offset, right: element_size_offset });
-        remain -= 8;
-    }
-
-    if remain >= 4 {
-        instructions.push(Instruction::Immediate { destination: element_size_offset, value: 4, size: Size::S64 });
-    }
-    while remain >= 4 {
-        instructions.push(Instruction::Load { size: Size::S64, destination: destination -(size - remain), address: ptr_offset });
-        instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: ptr_offset, left: ptr_offset, right: element_size_offset });
-        remain -= 4;
-    }
-
-    if remain >= 2 {
-        instructions.push(Instruction::Immediate { destination: element_size_offset, value: 2, size: Size::S64 });
-    }
-    while remain >= 2 {
-        instructions.push(Instruction::Load { size: Size::S64, destination: destination -(size - remain), address: ptr_offset });
-        instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: ptr_offset, left: ptr_offset, right: element_size_offset });
-        remain -= 2;
-    }
-
-    if remain >= 1 {
-        instructions.push(Instruction::Immediate { destination: element_size_offset, value: 1, size: Size::S64 });
-    }
-    while remain >= 1 {
-        instructions.push(Instruction::Load { size: Size::S64, destination: destination -(size - remain), address: ptr_offset });
-        instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: ptr_offset, left: ptr_offset, right: element_size_offset });
-        remain -= 1;
-    }
+    load_chunk(instructions, Size::S64, &mut remain, element_size_offset, destination, ptr_offset);
+    load_chunk(instructions, Size::S32, &mut remain, element_size_offset, destination, ptr_offset);
+    load_chunk(instructions, Size::S16, &mut remain, element_size_offset, destination, ptr_offset);
+    load_chunk(instructions, Size::S8, &mut remain, element_size_offset, destination, ptr_offset);
 }
-fn memcpy_store(instructions: &mut VecArena<Instruction>, stack_size: &mut u32, address: u32, source: u32, size: u32) {
-    let mut remain = size;
+fn memcpy_store(instructions: &mut VecArena<Instruction>, stack_size: &mut u32, address: u32, source: u32, size: u64) {
+    if [1,2,4,8].contains(&size) {
+        match size {
+            1 => instructions.push(Instruction::Store { size: Size::S8, source, address }),
+            2 => instructions.push(Instruction::Store { size: Size::S16, source, address }),
+            4 => instructions.push(Instruction::Store { size: Size::S32, source, address }),
+            8 => instructions.push(Instruction::Store { size: Size::S64, source, address }),
+            _ => {},
+        }
+        return;
+    }
+    let mut remain = size as u32;
     stack_push(stack_size, Size::S64);
     instructions.push(Instruction::Move { source: address, destination: *stack_size, size: Size::S64 });
     let ptr_offset = *stack_size;
     stack_push(stack_size, Size::S64);
     let element_size_offset = *stack_size;
     
-    if remain >= 8 {
-        instructions.push(Instruction::Immediate { destination: element_size_offset, value: 8, size: Size::S64 });
+    fn store_chunk(instructions: &mut VecArena<Instruction>, size: Size, remain: &mut u32, element_size_offset: u32, ptr_offset: u32, source: u32) {
+        if *remain >= size.to_offset() as u32 {
+            instructions.push(Instruction::Immediate { destination: element_size_offset, value: size.to_offset(), size: Size::S64 });
+        }
+        while *remain >= size.to_offset() as u32 {
+            instructions.push(Instruction::Store { size: size, source: source -(size.to_offset() as u32 - *remain), address: ptr_offset });
+            instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: ptr_offset, left: ptr_offset, right: element_size_offset });
+            *remain -= size.to_offset() as u32;
+        }
     }
-    while remain >= 8 {
-        instructions.push(Instruction::Store { size: Size::S64, source: source -(size - remain), address: ptr_offset });
-        instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: ptr_offset, left: ptr_offset, right: element_size_offset });
-        remain -= 8;
+    store_chunk(instructions, Size::S64, &mut remain, element_size_offset, ptr_offset, source);
+    store_chunk(instructions, Size::S32, &mut remain, element_size_offset, ptr_offset, source);
+    store_chunk(instructions, Size::S16, &mut remain, element_size_offset, ptr_offset, source);
+    store_chunk(instructions, Size::S8, &mut remain, element_size_offset, ptr_offset, source);
+}
+fn fields_offset<'b>(
+    reg: RegisterType<'b>, 
+    fields: &[&[u8]], 
+    arena: &'b Arena, 
+    structs: &HashMap<Box<[u8]>, Struct>, 
+    unions: &HashMap<Box<[u8]>, Union>
+) -> Result<(u64, RegisterType<'b>), IRerror<'b>> {
+    let mut field_offset = 0;
+    let mut field_reg = reg;
+    for f in fields.iter().rev() {
+        let a = field_reg.field_offset(arena, structs, unions, f)?;
+        field_offset += a.0 as u64;
+        field_reg = a.1;
     }
-
-    if remain >= 4 {
-        instructions.push(Instruction::Immediate { destination: element_size_offset, value: 4, size: Size::S64 });
+    return Ok((field_offset, field_reg));
+}
+fn get_element_ptr<'b>(
+    instructions: &mut VecArena<Instruction>,
+    stack_size: &mut u32,
+    mut ptr_offset: u32, 
+    index: Option<(u32, u64)>, 
+    field_offset: u64,
+) -> u32 {
+    if let Some((index_offset, element_size)) = index {
+        stack_push(stack_size, Size::S64);
+        instructions.push(Instruction::Immediate { destination: *stack_size, value: element_size, size: Size::S64 });
+        instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Mul, destination: *stack_size, left: *stack_size, right: index_offset });
+        instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: *stack_size, left: ptr_offset, right: *stack_size });
+        ptr_offset = *stack_size;
     }
-    while remain >= 4 {
-        instructions.push(Instruction::Store { size: Size::S64, source: source -(size - remain), address: ptr_offset });
-        instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: ptr_offset, left: ptr_offset, right: element_size_offset });
-        remain -= 4;
-    }
-
-    if remain >= 2 {
-        instructions.push(Instruction::Immediate { destination: element_size_offset, value: 2, size: Size::S64 });
-    }
-    while remain >= 2 {
-        instructions.push(Instruction::Store { size: Size::S64, source: source -(size - remain), address: ptr_offset });
-        instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: ptr_offset, left: ptr_offset, right: element_size_offset });
-        remain -= 2;
-    }
-
-    if remain >= 1 {
-        instructions.push(Instruction::Immediate { destination: element_size_offset, value: 1, size: Size::S64 });
-    }
-    while remain >= 1 {
-        instructions.push(Instruction::Store { size: Size::S64, source: source -(size - remain), address: ptr_offset });
-        instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: ptr_offset, left: ptr_offset, right: element_size_offset });
-        remain -= 1;
-    }
+    if field_offset != 0 {
+        stack_push(stack_size, Size::S64);
+        instructions.push(Instruction::Immediate { destination: *stack_size, value: field_offset, size: Size::S64 });
+        instructions.push(Instruction::BinaryOperation { size: Size::S64, operation: IRbinaryOperator::Add, destination: *stack_size, left: ptr_offset, right: *stack_size });
+        ptr_offset = *stack_size;
+    } 
+    return ptr_offset;
 }
